@@ -36,6 +36,7 @@
 - [x] Progress dialog titles and width; Back up Spicetify button (#56)
 - [x] Restore recovers when Spotify updates itself (#58)
 - [x] Status wording, Start/Restart Spotify button (#59)
+- [x] Install Spicetify when it's missing (#36)
 
 ## Future
 - Linux and macOS support (#16)
@@ -43,4 +44,3 @@
 - LevelDB emergency recovery UI (#18)
 - Live sync via an optional companion extension (#19)
 - Version manager (#20)
-- Install Spicetify when it's missing (#36)

@@ -17,12 +17,12 @@ pub enum State {
 }
 
 #[cfg(windows)]
-fn hidden(c: &mut Command) -> &mut Command {
+pub fn hidden(c: &mut Command) -> &mut Command {
     use std::os::windows::process::CommandExt;
     c.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
 }
 #[cfg(not(windows))]
-fn hidden(c: &mut Command) -> &mut Command {
+pub fn hidden(c: &mut Command) -> &mut Command {
     c
 }
 
