@@ -343,6 +343,13 @@ pub fn restore(roots: &Roots, dir: &Path, id: &str, o: &Options, progress: Progr
         Ok((w, s)) => r.step("Spicetify files", true, format!("{w} written, {s} already identical; config-xpui.ini updated.")),
         Err(e) => return { r.step("Spicetify files", false, e); r },
     };
+    if crate::install::needs_marketplace_theme(&p.ini.current_theme, &userdata) {
+        progress("Downloading Marketplace's theme placeholder…");
+        match crate::install::marketplace_theme(&userdata) {
+            Ok(()) => r.step("Marketplace theme", true, "Downloaded Marketplace's placeholder color.ini; the theme itself comes back with Marketplace's data."),
+            Err(e) => return { r.step("Marketplace theme", false, format!("couldn't download Marketplace's color.ini: {e}")); r },
+        };
+    }
 
     progress("Running spicetify apply…");
     let cli = cli.unwrap();

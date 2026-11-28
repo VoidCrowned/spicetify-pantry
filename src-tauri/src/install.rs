@@ -100,6 +100,21 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     r.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| format!("download failed: {e}"))
 }
 
+const MARKETPLACE_COLORS: &str = "https://raw.githubusercontent.com/spicetify/marketplace/main/resources/color.ini";
+
+/// Marketplace themes live in a placeholder folder that only Marketplace's installer creates, so profiles don't
+/// carry it. Without it `spicetify apply` stops with `Theme "marketplace" not found`.
+pub fn needs_marketplace_theme(current_theme: &str, userdata: &Path) -> bool {
+    current_theme == "marketplace" && !userdata.join("Themes").join("marketplace").join("color.ini").is_file()
+}
+
+/// Puts Marketplace's placeholder `color.ini` in place, like its installer does.
+pub fn marketplace_theme(userdata: &Path) -> Result<(), String> {
+    let bytes = get(MARKETPLACE_COLORS, 1 << 20)?;
+    let dir = userdata.join("Themes").join("marketplace");
+    std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("color.ini"), bytes)).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
 /// Downloads and installs the latest Spicetify. Spotify must be closed. Returns the installed version.
 pub fn install(roots: &Roots, progress: Progress) -> Result<String, String> {
     progress("Looking up the latest Spicetify…");
@@ -190,7 +205,22 @@ mod tests {
         std::fs::create_dir_all(&appdata).unwrap();
         let o = spotify::hidden(Command::new(t.path().join("spicetify.exe")).arg("config").env("APPDATA", &appdata)).output().unwrap();
         assert!(appdata.join("spicetify/config-xpui.ini").is_file(), "no ini: {}", String::from_utf8_lossy(&o.stdout));
+        let ud = appdata.join("spicetify");
+        assert!(needs_marketplace_theme("marketplace", &ud));
+        marketplace_theme(&ud).unwrap();
+        assert!(!needs_marketplace_theme("marketplace", &ud));
         println!("[pantry] live download ok: {v} ({url}) → {ran}");
+    }
+
+    #[test]
+    fn marketplace_theme_only_when_missing() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(needs_marketplace_theme("marketplace", t.path()));
+        assert!(!needs_marketplace_theme("Sleek", t.path()));
+        assert!(!needs_marketplace_theme("", t.path()));
+        std::fs::create_dir_all(t.path().join("Themes/marketplace")).unwrap();
+        std::fs::write(t.path().join("Themes/marketplace/color.ini"), "[Base]").unwrap();
+        assert!(!needs_marketplace_theme("marketplace", t.path()));
     }
 
     #[test]
