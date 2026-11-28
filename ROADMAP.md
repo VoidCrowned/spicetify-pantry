@@ -34,12 +34,12 @@
 - [x] Delete and Restore button colours (#52)
 - [x] Self-updating Spicetify Pantry (#39)
 - [x] Progress dialog titles and width; Back up Spicetify button (#56)
-- [ ] Restore recovers when Spotify updates itself (#58)
-- [ ] Status wording, Start/Restart Spotify button (#59)
+- [x] Restore recovers when Spotify updates itself (#58)
+- [x] Status wording, Start/Restart Spotify button (#59)
 
 ## Future
 - Linux and macOS support (#16)
-- Snapshot-diff key attribution (#17)
+- ~~Snapshot-diff key attribution (#17)~~ (closed, not planned)
 - LevelDB emergency recovery UI (#18)
 - Live sync via an optional companion extension (#19)
 - Version manager (#20)
