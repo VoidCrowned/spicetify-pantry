@@ -26,7 +26,7 @@ type Status = {
   detection: { spotify: { version: string | null } | null; storeSpotify: boolean; spicetify: { exe: string | null } | null };
   spotifyState: "closed" | "connected" | "runningWithoutPort"; spicetifyVersion: string | null; profilesDir: string;
 };
-type Check = { warnings: string[]; blockers: string[] };
+type Check = { warnings: string[]; blockers: string[]; installSpicetify: boolean };
 type Step = { name: string; ok: boolean; detail: string };
 type Report = { ok: boolean; needsConfirmation: Check | null; backupId: string | null; steps: Step[] };
 type SelfTest = { summary: string; clipboard: string; results: { id: number; name: string; status: string; detail: string }[] };
@@ -196,14 +196,17 @@ async function capture() {
 }
 
 let pending: string | null = null;
+let pendingInstall = false;
 async function askRestore(id: string) {
   if (busy) return;
   const c = await invoke<Check>("restore_check", { id });
   pending = id;
-  const items = [...c.blockers.map((b) => `<li class="fail">${esc(b)}</li>`), ...c.warnings.map((w) => `<li>${esc(w)} The extensions may not work the same on this version.</li>`)];
+  pendingInstall = c.installSpicetify;
+  const install = c.installSpicetify ? ["<li>Spicetify isn't installed. Pantry downloads the latest version from github.com/spicetify/cli and installs it before restoring.</li>"] : [];
+  const items = [...c.blockers.map((b) => `<li class="fail">${esc(b)}</li>`), ...install, ...c.warnings.map((w) => `<li>${esc(w)} The extensions may not work the same on this version.</li>`)];
   $("confirm-warnings").innerHTML = items.join("");
   $<HTMLButtonElement>("confirm-go").disabled = c.blockers.length > 0;
-  $<HTMLButtonElement>("confirm-go").textContent = c.warnings.length ? "Restore anyway" : "Restore";
+  $<HTMLButtonElement>("confirm-go").textContent = c.installSpicetify ? "Install Spicetify and restore" : c.warnings.length ? "Restore anyway" : "Restore";
   $<HTMLInputElement>("include-spotify").checked = false;
   $<HTMLDialogElement>("confirm").showModal();
 }
@@ -214,7 +217,7 @@ async function restore() {
   $<HTMLDialogElement>("confirm").close();
   startBusy("Restoring");
   try {
-    const r = await invoke<Report>("restore", { id, options: { includeSpotify: $<HTMLInputElement>("include-spotify").checked, acknowledged: true } });
+    const r = await invoke<Report>("restore", { id, options: { includeSpotify: $<HTMLInputElement>("include-spotify").checked, acknowledged: true, installSpicetify: pendingInstall } });
     if (r.ok) endBusy(r.steps, "Restored", "Spotify is running with your extensions and settings.");
     else endBusy(r.steps, "Restore stopped", r.backupId ? `Your setup from before is saved as a profile (${r.backupId}).` : "Nothing was changed.");
   } catch (e) {

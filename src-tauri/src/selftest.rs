@@ -200,9 +200,10 @@ pub fn run(roots: &Roots, dir: &Path, progress: Progress) -> SelfTest {
     rp.storage.local_storage.insert("ES|1".into(), "x".into());
     rp.storage.local_storage.insert("ext".into(), "x".into());
     rp.spotify_keys.push("ES|1".into());
-    let sel = restore::select(&rp, &Options { include_spotify: true, acknowledged: false }, "indexeddb", true);
+    let sel = restore::select(&rp, &Options { include_spotify: true, ..Default::default() }, "indexeddb", true);
     t.add("Telemetry is never restored", ok_if(!sel.local_storage.contains_key("ES|1") && sel.local_storage.contains_key("ext"), "ok", "ES| key selected"));
     t.add("LevelDB read-only decode", leveldb_fixture());
+    t.add("Spicetify installer", installer_fixture());
 
     progress("Checking the connection to Spotify…");
     match spotify::state() {
@@ -265,4 +266,23 @@ fn leveldb_fixture() -> Result<String, String> {
     let _ = std::fs::remove_dir_all(&dir);
     let m = r?;
     ok_if(m.get("gpb:settings").map(String::as_str) == Some("{}"), "decoded from a copy", format!("got {m:?}"))
+}
+
+/// The offline parts of installing Spicetify (#36): picking the download, unpacking it, merging PATH.
+fn installer_fixture() -> Result<String, String> {
+    use crate::install;
+    let rel = serde_json::json!({ "tag_name": "v2.42.1", "assets": [{ "name": format!("spicetify-2.42.1-windows-{}.zip", install::arch()), "browser_download_url": "https://x/z" }] });
+    let (v, url) = install::asset_url(&rel, install::arch())?;
+    let dir = std::env::temp_dir().join(format!("pantry-selftest-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let n = install::unpack(&install::sample_zip(), &dir);
+    let exe = dir.join("spicetify.exe").is_file();
+    let _ = std::fs::remove_dir_all(&dir);
+    let n = n?;
+    let path = install::merged_path(r"C:\old\spicetify-cli;C:\bin", r"C:\sp", r"C:\old\spicetify-cli");
+    ok_if(
+        v == "2.42.1" && url == "https://x/z" && n == 2 && exe && path.as_deref() == Some(r"C:\bin;C:\sp"),
+        format!("{} download picked, unpacked, PATH merged", install::arch()),
+        format!("version {v}, url {url}, files {n}, exe {exe}, PATH {path:?}"),
+    )
 }

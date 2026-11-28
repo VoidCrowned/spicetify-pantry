@@ -22,6 +22,9 @@ pub struct Options {
     /// The user saw the version warnings and wants to go ahead.
     #[serde(default)]
     pub acknowledged: bool,
+    /// Spicetify is missing and the user agreed to have Pantry install it (#36).
+    #[serde(default)]
+    pub install_spicetify: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -29,7 +32,11 @@ pub struct Options {
 pub struct Check {
     pub warnings: Vec<String>,
     pub blockers: Vec<String>,
+    /// Spicetify is missing: the restore can install it first if the user agrees (#36).
+    pub install_spicetify: bool,
 }
+
+pub const MISSING: &str = "Spicetify isn't installed. Install it first, then restore.";
 
 pub fn check(p: &Profile, det: &Detection, spicetify_now: Option<&str>) -> Check {
     let mut c = Check::default();
@@ -44,7 +51,7 @@ pub fn check(p: &Profile, det: &Detection, spicetify_now: Option<&str>) -> Check
         }
     }
     if det.spicetify.as_ref().and_then(|s| s.exe.as_ref()).is_none() {
-        c.blockers.push("Spicetify isn't installed. Install it first, then restore.".into());
+        c.install_spicetify = true;
     } else if let (Some(a), Some(b)) = (&p.versions.spicetify, spicetify_now) {
         if a != b {
             c.warnings.push(format!("Spicetify version differs: profile {a}, installed {b}."));
@@ -280,10 +287,13 @@ pub fn restore(roots: &Roots, dir: &Path, id: &str, o: &Options, progress: Progr
             return r;
         }
     };
-    let det = crate::detect::detect(roots);
-    let cli = det.spicetify.as_ref().and_then(|s| s.exe.clone());
+    let mut det = crate::detect::detect(roots);
+    let mut cli = det.spicetify.as_ref().and_then(|s| s.exe.clone());
     let now = cli.as_ref().and_then(|e| spotify::spicetify_version(e));
-    let c = check(&p, &det, now.as_deref());
+    let mut c = check(&p, &det, now.as_deref());
+    if c.install_spicetify && !o.install_spicetify {
+        c.blockers.push(MISSING.into());
+    }
     if !c.blockers.is_empty() {
         r.step("Version check", false, c.blockers.join(" "));
         return r;
@@ -313,23 +323,45 @@ pub fn restore(roots: &Roots, dir: &Path, id: &str, o: &Options, progress: Progr
     }
     r.step("Close Spotify", true, "Closed normally.");
 
+    let fresh = c.install_spicetify;
+    if fresh {
+        match crate::install::install(roots, progress) {
+            Ok(v) => r.step("Install Spicetify", true, format!("Installed Spicetify {v} from github.com/spicetify/cli and added it to PATH.")),
+            Err(e) => return { r.step("Install Spicetify", false, e); r },
+        };
+        det = crate::detect::detect(roots);
+        cli = det.spicetify.as_ref().and_then(|s| s.exe.clone());
+        if cli.is_none() {
+            r.step("Install Spicetify", false, "Spicetify was installed, but Pantry can't find it.");
+            return r;
+        }
+    }
+
     let userdata = det.spicetify.as_ref().unwrap().userdata.clone();
     progress("Writing Spicetify files and settings…");
     match write_spicetify(&p, &userdata) {
         Ok((w, s)) => r.step("Spicetify files", true, format!("{w} written, {s} already identical; config-xpui.ini updated.")),
         Err(e) => return { r.step("Spicetify files", false, e); r },
     };
+    if crate::install::needs_marketplace_theme(&p.ini.current_theme, &userdata) {
+        progress("Downloading Marketplace's theme placeholder…");
+        match crate::install::marketplace_theme(&userdata) {
+            Ok(()) => r.step("Marketplace theme", true, "Downloaded Marketplace's placeholder color.ini; the theme itself comes back with Marketplace's data."),
+            Err(e) => return { r.step("Marketplace theme", false, format!("couldn't download Marketplace's color.ini: {e}")); r },
+        };
+    }
 
     progress("Running spicetify apply…");
     let cli = cli.unwrap();
-    let mut out = spotify::spicetify(&cli, &["-n", "apply"]);
-    let needs_backup = out.as_ref().is_ok_and(|o| !o.ok && o.text.contains("backup apply"));
+    // A fresh install has no backup of Spotify yet, so it needs `backup apply` straight away.
+    let mut out = if fresh { spotify::spicetify(&cli, &["-n", "backup", "apply"]) } else { spotify::spicetify(&cli, &["-n", "apply"]) };
+    let needs_backup = !fresh && out.as_ref().is_ok_and(|o| !o.ok && o.text.contains("backup apply"));
     if needs_backup {
         progress("Spotify was updated: running spicetify backup apply…");
         out = spotify::spicetify(&cli, &["-n", "backup", "apply"]);
     }
     match out {
-        Ok(o) if o.ok => r.step("spicetify apply", true, if needs_backup { "Backed up the new Spotify version and applied." } else { "Applied." }),
+        Ok(o) if o.ok => r.step("spicetify apply", true, if fresh { "Backed up Spotify and applied." } else if needs_backup { "Backed up the new Spotify version and applied." } else { "Applied." }),
         Ok(o) => return { r.step("spicetify apply", false, o.text.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")); r },
         Err(e) => return { r.step("spicetify apply", false, e.to_string()); r },
     };
@@ -476,7 +508,7 @@ mod tests {
 
     #[test]
     fn including_spotify_still_skips_telemetry_and_other_accounts() {
-        let o = Options { include_spotify: true, acknowledged: false };
+        let o = Options { include_spotify: true, ..Default::default() };
         let s = select(&profile(), &o, "indexeddb", false);
         assert!(s.local_storage.contains_key("com.spotify.cache"));
         assert!(!s.local_storage.contains_key("ES|x"));
@@ -555,6 +587,8 @@ mod tests {
         p.versions.spotify = Some("1.3.8.620".into());
         let c = check(&p, &crate::detect::detect(&r), None);
         assert!(c.blockers.iter().any(|b| b.contains("Spotify")));
+        assert!(c.install_spicetify, "missing Spicetify is offered for install, not blocked");
+        assert!(!c.blockers.iter().any(|b| b.contains("Spicetify")));
         let det = Detection {
             spotify: Some(crate::detect::Spotify { exe: "x".into(), version: Some("1.3.10.2586.gabc".into()), prefs: "p".into(), local_storage: "l".into() }),
             store_spotify: false,
@@ -562,7 +596,7 @@ mod tests {
         };
         p.versions.spicetify = Some("2.46.4".into());
         let c = check(&p, &det, Some("2.46.7"));
-        assert!(c.blockers.is_empty());
+        assert!(c.blockers.is_empty() && !c.install_spicetify);
         assert_eq!(c.warnings.len(), 2);
         p.versions.spotify = Some("1.3.10.2586.gzzz".into());
         p.versions.spicetify = Some("2.46.7".into());

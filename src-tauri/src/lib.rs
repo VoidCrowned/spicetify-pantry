@@ -3,6 +3,7 @@ pub mod capture;
 pub mod cdp;
 pub mod detect;
 pub mod ini;
+pub mod install;
 pub mod js;
 pub mod leveldb;
 pub mod profile;
@@ -297,7 +298,7 @@ pub fn cli(args: &[String]) -> i32 {
         },
         "list" => (0, serde_json::to_value(profile::list(&dir)).unwrap()),
         "restore" if args.len() >= 3 => {
-            let o = restore::Options { include_spotify: args.iter().any(|a| a == "--include-spotify"), acknowledged: args.iter().any(|a| a == "--acknowledge") };
+            let o = restore::Options { include_spotify: args.iter().any(|a| a == "--include-spotify"), acknowledged: args.iter().any(|a| a == "--acknowledge"), install_spicetify: args.iter().any(|a| a == "--install-spicetify") };
             let rep = restore::restore(&r, &dir, &args[1], &o, &progress);
             (if rep.ok { 0 } else { 1 }, serde_json::to_value(rep).unwrap())
         }
