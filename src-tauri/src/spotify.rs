@@ -46,7 +46,59 @@ pub fn state() -> State {
 
 pub fn launch(exe: &Path) -> std::io::Result<()> {
     use std::process::Stdio;
+    // Only while Spotify is closed: a running Spotify would write the file again.
+    if let Some(r) = crate::detect::Roots::from_env().filter(|_| !is_running()) {
+        let _ = keep_devtools(&offline_bnk(&r));
+    }
     Command::new(exe).arg(format!("--remote-debugging-port={}", cdp::PORT)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
+}
+
+/// Spotify's cached product state, which holds the devtools switch (#62).
+pub fn offline_bnk(r: &crate::detect::Roots) -> std::path::PathBuf {
+    r.localappdata.join("Spotify").join("offline.bnk")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DevTools {
+    Off,
+    On,
+    /// Turned on with `spicetify enable-devtools`, but Spotify has reset one of the two flags since.
+    Reset,
+}
+
+/// Where `spicetify enable-devtools` writes its two flags ('2' = on, '0' = off), at the same offsets it uses.
+fn devtools_offsets(d: &[u8]) -> Option<(usize, usize)> {
+    const M: &[u8] = b"app-developer";
+    let first = d.windows(M.len()).position(|w| w == M)? + 14;
+    let second = d.windows(M.len()).rposition(|w| w == M)? + 15;
+    (first != second && second < d.len() && first < d.len()).then_some((first, second))
+}
+
+pub fn devtools_state(d: &[u8]) -> Option<DevTools> {
+    let (a, b) = devtools_offsets(d)?;
+    match (d[a], d[b]) {
+        (b'2', b'2') => Some(DevTools::On),
+        (b'2', b'0') | (b'0', b'2') => Some(DevTools::Reset),
+        (b'0', b'0') => Some(DevTools::Off),
+        _ => None,
+    }
+}
+
+/// Spotify rewrites offline.bnk shortly after it starts and resets one devtools flag, so devtools is gone after the
+/// next start (#62). Before every start, Pantry sets that flag again if the other one is still on. Changes only
+/// the one byte, in place; anything unexpected leaves the file alone. Returns whether it changed something.
+pub fn keep_devtools(bnk: &Path) -> std::io::Result<bool> {
+    use std::io::{Seek, SeekFrom, Write};
+    let d = std::fs::read(bnk)?;
+    if devtools_state(&d) != Some(DevTools::Reset) {
+        return Ok(false);
+    }
+    let (a, b) = devtools_offsets(&d).unwrap();
+    let at = if d[a] == b'0' { a } else { b };
+    let mut f = std::fs::OpenOptions::new().write(true).open(bnk)?;
+    f.seek(SeekFrom::Start(at as u64))?;
+    f.write_all(b"2")?;
+    Ok(true)
 }
 
 /// Waits until the xpui page answers and Spicetify is loaded (after `spicetify apply`).
@@ -119,5 +171,43 @@ mod tests {
     #[test]
     fn strips_colour_codes() {
         assert_eq!(super::strip_ansi("\x1b[1mspicetify v2.46.7\x1b[0m"), "spicetify v2.46.7");
+    }
+
+    use super::{devtools_state, keep_devtools, DevTools};
+
+    /// The two places the flags sit in a real offline.bnk (Spotify 1.3.11): XML, then the binary record.
+    fn bnk(xml: u8, bin: u8) -> Vec<u8> {
+        let mut d = b"head<flags><app-developer>".to_vec();
+        d.push(xml);
+        d.extend_from_slice(b"</app-developer></flags>middle\x01\rapp-developer\t\x01");
+        d.push(bin);
+        d.extend_from_slice(b"x\x01 apply");
+        d
+    }
+
+    #[test]
+    fn reads_devtools_flags() {
+        assert_eq!(devtools_state(&bnk(b'2', b'2')), Some(DevTools::On));
+        assert_eq!(devtools_state(&bnk(b'0', b'0')), Some(DevTools::Off));
+        assert_eq!(devtools_state(&bnk(b'2', b'0')), Some(DevTools::Reset));
+        assert_eq!(devtools_state(&bnk(b'0', b'2')), Some(DevTools::Reset));
+        assert_eq!(devtools_state(&bnk(b'2', b'7')), None);
+        assert_eq!(devtools_state(b"no marker here"), None);
+        assert_eq!(devtools_state(b"<app-developer>2</app"), None); // only one marker
+    }
+
+    #[test]
+    fn sets_the_reset_flag_again() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("offline.bnk");
+        for (before, after, changed) in [((b'2', b'0'), (b'2', b'2'), true), ((b'0', b'2'), (b'2', b'2'), true), ((b'0', b'0'), (b'0', b'0'), false), ((b'2', b'2'), (b'2', b'2'), false)] {
+            std::fs::write(&f, bnk(before.0, before.1)).unwrap();
+            assert_eq!(keep_devtools(&f).unwrap(), changed);
+            assert_eq!(std::fs::read(&f).unwrap(), bnk(after.0, after.1));
+        }
+        std::fs::write(&f, b"unknown format").unwrap();
+        assert!(!keep_devtools(&f).unwrap());
+        assert_eq!(std::fs::read(&f).unwrap(), b"unknown format");
+        assert!(keep_devtools(&t.path().join("missing.bnk")).is_err());
     }
 }

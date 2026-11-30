@@ -60,6 +60,16 @@ pub fn run(roots: &Roots, dir: &Path, progress: Progress) -> SelfTest {
     t.add("config-xpui.ini found", det.spicetify.as_ref().map(|s| s.ini.display().to_string()).ok_or_else(|| "not found in %APPDATA%\\spicetify".into()));
     let cli = det.spicetify.as_ref().and_then(|s| s.exe.clone());
     t.add("Spicetify CLI runs", cli.as_ref().and_then(|e| spotify::spicetify_version(e)).ok_or_else(|| "spicetify -v failed".into()));
+    let bnk = spotify::offline_bnk(roots);
+    match std::fs::read(&bnk).ok().map(|d| spotify::devtools_state(&d)) {
+        None => t.skip("DevTools flags", "offline.bnk not found (start Spotify once)"),
+        Some(None) => t.skip("DevTools flags", "offline.bnk has an unknown layout; Pantry leaves it alone"),
+        Some(Some(s)) => t.add("DevTools flags", Ok(match s {
+            spotify::DevTools::On => "on",
+            spotify::DevTools::Off => "off",
+            spotify::DevTools::Reset => "on, reset by Spotify; Pantry turns it back on at the next start",
+        }.into())),
+    }
 
     progress("Checking profiles…");
     let probe = dir.join(".pantry-selftest");
