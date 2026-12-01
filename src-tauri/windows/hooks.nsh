@@ -2,6 +2,8 @@
 ; so remove the old entry silently first. Only if it's really ours: same publisher and binary.
 ; Profiles live in %APPDATA%\Spicetify Pantry (moved from %APPDATA%\Pantry on first start) and aren't touched by either installer.
 !macro NSIS_HOOK_PREINSTALL
+  ; Show the install log straight away, without clicking "Show details" (#64).
+  SetDetailsView show
   ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Pantry" "Publisher"
   ReadRegStr $R1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Pantry" "MainBinaryName"
   ReadRegStr $R2 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Pantry" "InstallLocation"
@@ -18,4 +20,9 @@
     Delete "$R2\uninstall.exe"
     RMDir "$R2"
   ${EndIf}
+!macroend
+
+; Go straight to the finish page once the install is done, without clicking "Next" (#64).
+!macro NSIS_HOOK_POSTINSTALL
+  SetAutoClose true
 !macroend
