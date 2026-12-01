@@ -37,6 +37,8 @@
 - [x] Restore recovers when Spotify updates itself (#58)
 - [x] Status wording, Start/Restart Spotify button (#59)
 - [x] Install Spicetify when it's missing (#36)
+- [x] Devtools stay on when Pantry starts Spotify (#62)
+- [x] Installer shows details and skips Next (#64)
 
 ## Future
 - Linux and macOS support (#16)
