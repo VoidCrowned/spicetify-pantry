@@ -1,20 +1,20 @@
 :root {
-  /* My palette (VoidCrowned/config.json) */
-  --night: #0b0d1a;
-  --panel: #0e1022;
+  /* My palette (VoidCrowned/void-palette) */
+  --night: #0a0514;
+  --panel: #0f081f;
   --outline: #2a2550;
   --dusk: #3b3764;
   --haze: #6d6a9c;
-  --lilac: #ada4e9;
+  --lilac: #bbb1fe;
   --lavender: #bbb1fe;
-  --text: #e6e3fb;
+  --text: #e4e4ff;
   --muted: #9893c4;
   --button: #8372fd;
   --connected: #008273;
   --disconnected: #ff9900;
-  --bad: #ff5f6d;
+  --bad: #ff3e85;
   --restore: #008273;
-  --delete: #a0053f;
+  --delete: #ad0041;
   --gap: 16px;
   color-scheme: dark;
   font-family: "Segoe UI", system-ui, sans-serif;
@@ -96,7 +96,7 @@ button.rename:hover { color: var(--lavender); filter: none; }
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--outline); border-radius: 12px; padding: 20px 24px; width: min(720px, 92vw); max-height: 86vh; }
 /* The progress dialog fits its content, up to a fixed width (#56). */
 dialog#busy { width: fit-content; min-width: 320px; max-width: min(560px, 92vw); overflow-wrap: anywhere; }
-dialog::backdrop { background: rgba(5, 6, 14, 0.7); }
+dialog::backdrop { background: rgba(10, 5, 20, 0.7); }
 dialog h2 { margin-top: 0; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; }
 /* Details: the head stays, only the list scrolls */
