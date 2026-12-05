@@ -39,6 +39,7 @@
 - [x] Install Spicetify when it's missing (#36)
 - [x] Devtools stay on when Pantry starts Spotify (#62)
 - [x] Installer shows details and skips Next (#64)
+- [x] One verify.sh for CI and local pushes, Windows CI (#67)
 
 ## Future
 - Linux and macOS support (#16)
