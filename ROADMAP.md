@@ -38,6 +38,7 @@
 - [x] Status wording, Start/Restart Spotify button (#59)
 - [x] Install Spicetify when it's missing (#36)
 - [x] Devtools stay on when Pantry starts Spotify (#62)
+- [x] Colours from my void-palette (#69)
 - [x] Installer shows details and skips Next (#64)
 - [x] One verify.sh for CI and local pushes, Windows CI (#67)
 
