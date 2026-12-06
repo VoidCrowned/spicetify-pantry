@@ -12,6 +12,11 @@ step() { printf '\n== %s\n' "$*"; "$@"; }
 [[ -d node_modules ]] || step npm ci
 step npm run build
 
+# ROADMAP.md ticks match the issues (needs gh, signed in, and network)
+py=$(command -v python3 || command -v python)
+step "$py" scripts/roadmap-check.py --self-test
+step "$py" scripts/roadmap-check.py
+
 cd src-tauri
 if [[ $(uname -s) == Linux ]]; then
     CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=../scripts/win-runner.sh \
