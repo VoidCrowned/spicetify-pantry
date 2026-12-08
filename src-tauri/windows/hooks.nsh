@@ -26,3 +26,13 @@
 !macro NSIS_HOOK_POSTINSTALL
   SetAutoClose true
 !macroend
+
+; The uninstaller behaves like the installer (#75): the log straight away, and it closes itself when done
+; (Tauri's uninstaller has no finish page).
+!macro NSIS_HOOK_PREUNINSTALL
+  SetDetailsView show
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  SetAutoClose true
+!macroend

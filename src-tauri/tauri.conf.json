@@ -45,7 +45,11 @@
     },
     "linux": {
       "deb": {
-        "depends": ["dbus-bin | dbus"]
+        "depends": ["dbus-bin | dbus"],
+        "desktopTemplate": "linux/hidden.desktop",
+        "files": {
+          "/usr/share/applications/pantry.desktop": "linux/pantry.desktop"
+        }
       }
     },
     "createUpdaterArtifacts": true

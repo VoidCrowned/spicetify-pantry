@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Spicetify Pantry
+Comment=Backs up and restores Spicetify extensions and their settings
+Exec=pantry
+Icon=pantry
+StartupWMClass=pantry
+Terminal=false
+Type=Application
+Categories=AudioVideo;Utility;
