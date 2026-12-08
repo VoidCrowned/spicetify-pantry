@@ -31,8 +31,19 @@ pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// The feed entry this build updates from: the updater tries `<os>-<arch>-<bundle>` first. Windows releases
-/// keep the plain `windows-x86_64` key, which the updater falls back to.
-pub const PLATFORM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64-deb" };
+/// keep the plain `windows-x86_64` key, which the updater falls back to. On Linux the same program runs from
+/// the `.deb` or the AppImage (#77); the AppImage's runtime sets `$APPIMAGE`.
+pub fn platform() -> &'static str {
+    platform_for(cfg!(windows), std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()))
+}
+
+fn platform_for(windows: bool, appimage: bool) -> &'static str {
+    match (windows, appimage) {
+        (true, _) => "windows-x86_64",
+        (false, true) => "linux-x86_64-appimage",
+        (false, false) => "linux-x86_64-deb",
+    }
+}
 
 /// Problems with a feed, or an empty list when the updater can use it. Every release has a Windows build;
 /// each entry must point at this repo's releases and carry a signature.
@@ -117,16 +128,17 @@ pub fn check_feed(current: &str) -> FeedCheck {
     if !bad.is_empty() {
         return FeedCheck::Bad(bad.join("; "));
     }
-    if !f.platforms.contains_key(PLATFORM) {
+    let platform = platform();
+    if !f.platforms.contains_key(platform) {
         // Releases older than this build may come from before there was a build for this OS.
         return match (parse_version(&f.version), parse_version(current)) {
-            (Some(a), Some(b)) if a < b => FeedCheck::Skip(format!("the latest release ({}) has no {PLATFORM} build yet", f.version)),
-            _ => FeedCheck::Bad(format!("no {PLATFORM} entry")),
+            (Some(a), Some(b)) if a < b => FeedCheck::Skip(format!("the latest release ({}) has no {platform} build yet", f.version)),
+            _ => FeedCheck::Bad(format!("no {platform} entry")),
         };
     }
     match (parse_version(&f.version), parse_version(current)) {
-        (Some(a), Some(b)) if a > b => FeedCheck::Ok(format!("{} available (running {current})", f.version)),
-        _ => FeedCheck::Ok(format!("up to date ({current}; latest release {})", f.version)),
+        (Some(a), Some(b)) if a > b => FeedCheck::Ok(format!("{} available for {platform} (running {current})", f.version)),
+        _ => FeedCheck::Ok(format!("up to date ({current}, {platform}; latest release {})", f.version)),
     }
 }
 
@@ -161,6 +173,13 @@ mod tests {
         assert_eq!(feed_problems(&f), vec!["linux-x86_64-deb: empty signature".to_string()]);
         f.platforms.remove("windows-x86_64");
         assert!(feed_problems(&f).iter().any(|p| p == "no windows-x86_64 entry"));
+    }
+
+    #[test]
+    fn platform_keys() {
+        assert_eq!(platform_for(true, true), "windows-x86_64");
+        assert_eq!(platform_for(false, false), "linux-x86_64-deb");
+        assert_eq!(platform_for(false, true), "linux-x86_64-appimage");
     }
 
     #[test]

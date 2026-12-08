@@ -80,7 +80,7 @@ pub fn unpack_tar(tgz: &[u8], dest: &Path) -> Result<usize, String> {
     std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let file = dest.join(".pantry-download.tar.gz");
     std::fs::write(&file, tgz).map_err(|e| format!("{}: {e}", file.display()))?;
-    let o = Command::new("tar").arg("xzvf").arg(&file).arg("-C").arg(dest).output();
+    let o = crate::spotify::host_env(&mut Command::new("tar")).arg("xzvf").arg(&file).arg("-C").arg(dest).output();
     let _ = std::fs::remove_file(&file);
     let o = o.map_err(|e| format!("couldn't run tar: {e}"))?;
     if !o.status.success() {

@@ -107,7 +107,7 @@ pub fn quit_spotify(_exe: Option<&std::path::Path>, timeout: Duration) -> Result
     // A Spotify that's still starting (e.g. right after `spicetify apply`) registers its MPRIS name a few
     // seconds late, so the call is retried until it's answered.
     loop {
-        if std::process::Command::new("dbus-send").args(MPRIS_QUIT).output().is_ok_and(|o| o.status.success()) {
+        if crate::spotify::host_env(&mut std::process::Command::new("dbus-send")).args(MPRIS_QUIT).output().is_ok_and(|o| o.status.success()) {
             break;
         }
         if !crate::spotify::is_running() {
