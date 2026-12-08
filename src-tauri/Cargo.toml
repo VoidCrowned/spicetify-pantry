@@ -1,6 +1,6 @@
 [package]
 name = "pantry"
-version = "0.8.0"
+version = "0.9.0"
 description = "Backs up and restores Spicetify extensions and their settings"
 authors = ["VoidCrowned"]
 license = "WTFPL"

@@ -12,8 +12,11 @@ pub struct Roots {
     pub spotify_config: PathBuf,
     /// Spotify's browser data (Local Storage, `offline.bnk`): `%LOCALAPPDATA%\Spotify`, `~/.cache/spotify`.
     pub spotify_cache: PathBuf,
-    /// The Spotify program: `%APPDATA%\Spotify\Spotify.exe`, `/usr/share/spotify/spotify`.
+    /// The Spotify program: `%APPDATA%\Spotify\Spotify.exe`, `/usr/share/spotify/spotify`, or inside the Flatpak.
     pub spotify_exe: PathBuf,
+    /// Spotify is the Flatpak `com.spotify.Client` (#78): its settings and cache are in `~/.var/app/…`, and it
+    /// starts through `flatpak run`.
+    pub spotify_flatpak: bool,
     /// Spicetify's settings and extensions: `%APPDATA%\spicetify`, `~/.config/spicetify`.
     pub spicetify_userdata: PathBuf,
     /// The Spicetify CLI's folder: `%LOCALAPPDATA%\spicetify`, `~/.spicetify`.
@@ -28,7 +31,10 @@ pub struct Roots {
 }
 
 /// The error when Spotify's regular install isn't there.
-pub const NOT_INSTALLED: &str = if cfg!(windows) { "Spotify (regular installer) isn't installed." } else { "Spotify (the .deb from spotify.com) isn't installed." };
+pub const NOT_INSTALLED: &str = if cfg!(windows) { "Spotify (regular installer) isn't installed." } else { "Spotify (the .deb from spotify.com or the Flatpak) isn't installed." };
+
+/// The Flatpak's app id.
+pub const FLATPAK_ID: &str = "com.spotify.Client";
 
 /// The Spicetify CLI's file name.
 pub const CLI: &str = if cfg!(windows) { "spicetify.exe" } else { "spicetify" };
@@ -40,6 +46,7 @@ impl Roots {
         let local: PathBuf = std::env::var_os("LOCALAPPDATA")?.into();
         Some(Roots {
             spotify_exe: appdata.join("Spotify").join("Spotify.exe"),
+            spotify_flatpak: false,
             spotify_config: appdata.join("Spotify"),
             spotify_cache: local.join("Spotify"),
             spicetify_userdata: appdata.join("spicetify"),
@@ -56,21 +63,32 @@ impl Roots {
         let home: PathBuf = std::env::var_os("HOME").filter(|h| !h.is_empty())?.into();
         let xdg = |var: &str, default: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(default));
         let (config, cache, data) = (xdg("XDG_CONFIG_HOME", ".config"), xdg("XDG_CACHE_HOME", ".cache"), xdg("XDG_DATA_HOME", ".local/share"));
-        let exe = SPOTIFY_DIRS.iter().map(|d| Path::new(d).join("spotify")).find(|p| p.is_file()).unwrap_or_else(|| Path::new(SPOTIFY_DIRS[0]).join("spotify"));
-        Some(Roots {
+        Some(Roots::linux(&home, &config, &cache, &data, |p| p.is_file()))
+    }
+
+    /// The Linux layout: Spotify's own `.deb` when it's there, else the Flatpak (system install first), else
+    /// where the `.deb` would be. `is_file` says which programs exist.
+    #[cfg(not(windows))]
+    fn linux(home: &Path, config: &Path, cache: &Path, data: &Path, is_file: impl Fn(&Path) -> bool) -> Roots {
+        let deb = SPOTIFY_DIRS.iter().map(|d| Path::new(d).join("spotify"));
+        let flatpak = [PathBuf::from("/var/lib/flatpak"), data.join("flatpak")].map(|root| flatpak_program(&root));
+        let found = deb.into_iter().find(|p| is_file(p)).map(|p| (p, false)).or_else(|| flatpak.into_iter().find(|p| is_file(p)).map(|p| (p, true)));
+        let (exe, spotify_flatpak) = found.unwrap_or_else(|| (Path::new(SPOTIFY_DIRS[0]).join("spotify"), false));
+        // Inside the sandbox, Spotify's XDG folders are the app's own under ~/.var/app.
+        let sandbox = home.join(".var/app").join(FLATPAK_ID);
+        let (spotify_config, spotify_cache) =
+            if spotify_flatpak { (sandbox.join("config/spotify"), sandbox.join("cache/spotify")) } else { (config.join("spotify"), cache.join("spotify")) };
+        Roots {
             spotify_exe: exe,
-            spotify_config: config.join("spotify"),
-            spotify_cache: cache.join("spotify"),
+            spotify_flatpak,
+            spotify_config,
+            spotify_cache,
             spicetify_userdata: config.join("spicetify"),
             spicetify_cli_dir: home.join(".spicetify"),
             data_dir: data.join("spicetify-pantry"),
             old_data_dir: None,
-            unsupported: vec![
-                ("Snap", "/snap/spotify".into(), None),
-                ("Flatpak", "/var/lib/flatpak/app/com.spotify.Client".into(), None),
-                ("Flatpak", data.join("flatpak/app/com.spotify.Client"), None),
-            ],
-        })
+            unsupported: vec![("Snap", "/snap/spotify".into(), None)],
+        }
     }
 
     /// A Windows-shaped layout under `base` (`Roaming`, `Local`), for tests and the self-test.
@@ -78,6 +96,7 @@ impl Roots {
         let (appdata, local) = (base.join("Roaming"), base.join("Local"));
         Roots {
             spotify_exe: appdata.join("Spotify").join(if cfg!(windows) { "Spotify.exe" } else { "spotify" }),
+            spotify_flatpak: false,
             spotify_config: appdata.join("Spotify"),
             spotify_cache: local.join("Spotify"),
             spicetify_userdata: appdata.join("spicetify"),
@@ -93,12 +112,21 @@ impl Roots {
 #[cfg(not(windows))]
 const SPOTIFY_DIRS: [&str; 2] = ["/usr/share/spotify", "/opt/spotify"];
 
+/// The Spotify program in a Flatpak installation (`/var/lib/flatpak` or `~/.local/share/flatpak`); Spicetify
+/// patches the files next to it.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn flatpak_program(root: &Path) -> PathBuf {
+    root.join("app").join(FLATPAK_ID).join("x86_64/stable/active/files/extra/share/spotify/spotify")
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spotify {
     pub exe: PathBuf,
     /// From prefs `app.last-launched-version`, e.g. `1.3.10.2586.g81a118a22460`.
     pub version: Option<String>,
+    /// The Flatpak (#78), not the `.deb` or the Windows installer.
+    pub flatpak: bool,
     pub prefs: PathBuf,
     pub local_storage: PathBuf,
     /// Spicetify can write into Spotify's program folder. Always true on Windows (it's in `%APPDATA%`); on Linux
@@ -124,7 +152,7 @@ pub struct Spicetify {
 #[serde(rename_all = "camelCase")]
 pub struct Detection {
     pub spotify: Option<Spotify>,
-    /// A Spotify install Spicetify can't patch (Microsoft Store, Snap, Flatpak), by name. Pantry only reports it.
+    /// A Spotify install Spicetify can't patch (Microsoft Store, Snap), by name. Pantry only reports it.
     pub unsupported_spotify: Option<String>,
     pub spicetify: Option<Spicetify>,
 }
@@ -154,7 +182,7 @@ pub fn detect(r: &Roots) -> Detection {
     let prefs = r.spotify_config.join("prefs");
     let spotify = exe.is_file().then(|| {
         let (writable, chmod_commands) = writable(&exe);
-        Spotify { version: std::fs::read_to_string(&prefs).ok().and_then(|p| prefs_version(&p)), exe, prefs, local_storage: local_storage_dir(r), writable, chmod_commands }
+        Spotify { version: std::fs::read_to_string(&prefs).ok().and_then(|p| prefs_version(&p)), flatpak: r.spotify_flatpak, exe, prefs, local_storage: local_storage_dir(r), writable, chmod_commands }
     });
     let unsupported_spotify = r
         .unsupported
@@ -252,6 +280,31 @@ mod tests {
             assert!(!ok);
             assert_eq!(cmds, vec![format!("sudo chmod a+wr {}", dir.display()), format!("sudo chmod a+wr -R {}/Apps", dir.display())]);
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_finds_the_deb_first_then_the_flatpak() {
+        let (home, config, cache, data) = (Path::new("/h"), Path::new("/h/.config"), Path::new("/h/.cache"), Path::new("/h/.local/share"));
+        let system = flatpak_program(Path::new("/var/lib/flatpak"));
+        let user = Path::new("/h/.local/share/flatpak/app/com.spotify.Client/x86_64/stable/active/files/extra/share/spotify/spotify");
+        let deb = Path::new("/usr/share/spotify/spotify");
+
+        let r = Roots::linux(home, config, cache, data, |p| p == deb || p == system || p == user);
+        assert!(!r.spotify_flatpak && r.spotify_exe == deb && r.spotify_config == Path::new("/h/.config/spotify"));
+
+        let r = Roots::linux(home, config, cache, data, |p| p == user);
+        assert!(r.spotify_flatpak && r.spotify_exe == user);
+        assert_eq!(r.spotify_config, Path::new("/h/.var/app/com.spotify.Client/config/spotify"));
+        assert_eq!(r.spotify_cache, Path::new("/h/.var/app/com.spotify.Client/cache/spotify"));
+        assert_eq!(r.spicetify_userdata, Path::new("/h/.config/spicetify"), "Spicetify itself runs outside the sandbox");
+
+        let r = Roots::linux(home, config, cache, data, |p| p == system || p == user);
+        assert!(r.spotify_flatpak && r.spotify_exe == system);
+
+        let r = Roots::linux(home, config, cache, data, |_| false);
+        assert!(!r.spotify_flatpak && r.spotify_exe == deb, "nothing installed: where the .deb would be");
+        assert!(r.unsupported.iter().all(|(name, _, _)| *name == "Snap"));
     }
 
     #[cfg(not(windows))]

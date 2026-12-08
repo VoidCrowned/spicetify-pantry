@@ -93,10 +93,28 @@ pub fn launch(exe: &Path) -> std::io::Result<()> {
     if let Some(r) = crate::detect::Roots::from_env().filter(|_| !is_running()) {
         let _ = keep_devtools(&offline_bnk(&r));
     }
-    let mut child = host_env(&mut Command::new(exe)).arg(format!("--remote-debugging-port={}", cdp::PORT)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let (program, args) = launch_command(exe);
+    let mut child = host_env(&mut Command::new(program)).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     // On Linux an exited child stays a zombie until it's waited for; this reaps it whenever Spotify exits.
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// How to start Spotify with the debugging port: the program itself, or for the Flatpak (#78)
+/// `flatpak run com.spotify.Client`, which sets up its sandbox.
+fn launch_command(exe: &Path) -> (std::path::PathBuf, Vec<String>) {
+    let port = format!("--remote-debugging-port={}", cdp::PORT);
+    if is_flatpak_program(exe) {
+        ("flatpak".into(), vec!["run".into(), crate::detect::FLATPAK_ID.into(), port])
+    } else {
+        (exe.to_path_buf(), vec![port])
+    }
+}
+
+/// The program lies inside a Flatpak installation of Spotify.
+pub fn is_flatpak_program(exe: &Path) -> bool {
+    let id = std::ffi::OsStr::new(crate::detect::FLATPAK_ID);
+    exe.components().collect::<Vec<_>>().windows(2).any(|w| w[0].as_os_str() == "app" && w[1].as_os_str() == id)
 }
 
 /// Spotify's cached product state, which holds the devtools switch (#62).
@@ -217,6 +235,17 @@ mod tests {
     #[test]
     fn strips_colour_codes() {
         assert_eq!(super::strip_ansi("\x1b[1mspicetify v2.46.7\x1b[0m"), "spicetify v2.46.7");
+    }
+
+    #[test]
+    fn flatpak_starts_through_flatpak_run() {
+        let fp = crate::detect::flatpak_program(std::path::Path::new("/var/lib/flatpak"));
+        let (prog, args) = super::launch_command(&fp);
+        assert_eq!(prog, std::path::PathBuf::from("flatpak"));
+        assert_eq!(args, ["run", "com.spotify.Client", "--remote-debugging-port=9222"]);
+        let deb = std::path::Path::new("/usr/share/spotify/spotify");
+        assert_eq!(super::launch_command(deb), (deb.to_path_buf(), vec!["--remote-debugging-port=9222".to_string()]));
+        assert!(!super::is_flatpak_program(std::path::Path::new("/opt/com.spotify.Client/spotify")));
     }
 
     #[test]

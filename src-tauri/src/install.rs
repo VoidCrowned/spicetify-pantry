@@ -212,10 +212,34 @@ pub fn install(roots: &Roots, progress: Progress) -> Result<String, String> {
     let running = spotify::spicetify_version(&exe).ok_or(format!("{CLI} was installed but doesn't run"))?;
     progress("Setting up Spicetify…");
     let _ = spotify::spicetify(&exe, &["config"]);
-    if !roots.spicetify_userdata.join("config-xpui.ini").is_file() {
+    let ini = roots.spicetify_userdata.join("config-xpui.ini");
+    if !ini.is_file() {
         return Err("Spicetify was installed, but didn't create config-xpui.ini".into());
     }
+    if let Some(sp) = crate::detect::detect(roots).spotify {
+        spotify_paths(&ini, &sp)?;
+    }
     Ok(running)
+}
+
+/// Points Spicetify at a Flatpak Spotify (#78), which it doesn't look for itself: `spotify_path` is the
+/// program's folder, `prefs_path` its `prefs` under `~/.var/app`. Spotify's `.deb` and the Windows installer
+/// need nothing. Returns whether the file changed.
+pub fn spotify_paths(ini_path: &Path, sp: &crate::detect::Spotify) -> Result<bool, String> {
+    if !sp.flatpak {
+        return Ok(false);
+    }
+    let err = |e: std::io::Error| format!("config-xpui.ini: {e}");
+    let mut ini = crate::ini::Ini::load(ini_path).map_err(err)?;
+    let dir = sp.exe.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
+    let prefs = sp.prefs.to_string_lossy().into_owned();
+    if ini.get("Setting", "spotify_path") == Some(dir.as_str()) && ini.get("Setting", "prefs_path") == Some(prefs.as_str()) {
+        return Ok(false);
+    }
+    ini.set("Setting", "spotify_path", &dir);
+    ini.set("Setting", "prefs_path", &prefs);
+    ini.save(ini_path).map_err(err)?;
+    Ok(true)
 }
 
 /// A tiny zip shaped like the Spicetify release, for the tests and the self-test.
@@ -249,6 +273,30 @@ pub fn sample_tar() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flatpak_spotify_paths_go_into_the_ini() {
+        let t = tempfile::tempdir().unwrap();
+        let ini = t.path().join("config-xpui.ini");
+        std::fs::write(&ini, "[Setting]\nspotify_path = \nprefs_path = \ncurrent_theme = \n").unwrap();
+        let exe = crate::detect::flatpak_program(Path::new("/var/lib/flatpak"));
+        let mut sp = crate::detect::Spotify {
+            exe: exe.clone(),
+            version: None,
+            flatpak: false,
+            prefs: "/h/.var/app/com.spotify.Client/config/spotify/prefs".into(),
+            local_storage: "l".into(),
+            writable: true,
+            chmod_commands: vec![],
+        };
+        assert_eq!(spotify_paths(&ini, &sp), Ok(false), "the .deb needs nothing");
+        sp.flatpak = true;
+        assert_eq!(spotify_paths(&ini, &sp), Ok(true));
+        let i = crate::ini::Ini::load(&ini).unwrap();
+        assert_eq!(i.get("Setting", "spotify_path"), exe.parent().unwrap().to_str());
+        assert_eq!(i.get("Setting", "prefs_path"), Some("/h/.var/app/com.spotify.Client/config/spotify/prefs"));
+        assert_eq!(spotify_paths(&ini, &sp), Ok(false), "already set");
+    }
+
     use super::*;
     use serde_json::json;
 
