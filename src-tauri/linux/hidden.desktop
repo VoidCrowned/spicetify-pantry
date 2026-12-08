@@ -4,4 +4,5 @@ Exec={{exec}}
 Icon={{icon}}
 Terminal=false
 Type=Application
+Categories=AudioVideo;Utility;
 NoDisplay=true

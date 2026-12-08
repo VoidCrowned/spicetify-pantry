@@ -33,11 +33,9 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-          # linuxdeploy's own strip is too old for current Rust binaries
-          NO_STRIP: "true"
         run: |
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "The TAURI_SIGNING_PRIVATE_KEY secret is missing." >&2; exit 1; }
-          npx tauri build --bundles deb,appimage --verbose
+          npx tauri build --bundles deb,appimage
       - name: Collect
         run: |
           mkdir out
