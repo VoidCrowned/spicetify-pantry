@@ -35,7 +35,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "The TAURI_SIGNING_PRIVATE_KEY secret is missing." >&2; exit 1; }
-          npx tauri build --bundles deb,appimage
+          npx tauri build --bundles deb
+          # The AppImage reuses the .deb's launcher template, whose launcher is hidden; its own is visible.
+          npx tauri build --bundles appimage --config '{"bundle":{"linux":{"deb":{"desktopTemplate":"linux/appimage.desktop"}}}}'
       - name: Collect
         run: |
           mkdir out
