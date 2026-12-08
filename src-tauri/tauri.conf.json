@@ -43,6 +43,11 @@
         "installerHooks": "./windows/hooks.nsh"
       }
     },
+    "linux": {
+      "deb": {
+        "depends": ["dbus-bin | dbus"]
+      }
+    },
     "createUpdaterArtifacts": true
   },
   "plugins": {

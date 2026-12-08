@@ -41,7 +41,7 @@
 - [x] Colours from my void-palette (#69)
 - [x] Installer shows details and skips Next (#64)
 - [x] One verify.sh for CI and local pushes, Windows CI (#67)
-- [ ] Linux support: Ubuntu, `.deb` (#75)
+- [x] Linux support: Ubuntu, `.deb` (#75)
 
 ## Future
 - macOS support (#16)
