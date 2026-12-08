@@ -12,8 +12,12 @@ permissions:
 
 jobs:
   verify:
-    # Windows: the app's real target, so cargo test runs natively
-    runs-on: windows-latest
+    # Both release targets, so cargo test runs natively on each (#75)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
@@ -26,6 +30,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

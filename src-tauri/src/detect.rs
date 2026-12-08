@@ -2,23 +2,96 @@
 
 use crate::ini::Ini;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// The folders detection starts from. On Windows they come from the environment; tests pass their own.
+/// Every folder Pantry works with, named by what it holds. `from_env` fills them for the running OS
+/// (docs/findings.md §1, §2, §8); tests build them under a temp folder with `under`.
 #[derive(Clone, Debug)]
 pub struct Roots {
-    pub appdata: PathBuf,
-    pub localappdata: PathBuf,
+    /// Spotify's settings (`prefs`): `%APPDATA%\Spotify`, `~/.config/spotify`.
+    pub spotify_config: PathBuf,
+    /// Spotify's browser data (Local Storage, `offline.bnk`): `%LOCALAPPDATA%\Spotify`, `~/.cache/spotify`.
+    pub spotify_cache: PathBuf,
+    /// The Spotify program: `%APPDATA%\Spotify\Spotify.exe`, `/usr/share/spotify/spotify`.
+    pub spotify_exe: PathBuf,
+    /// Spicetify's settings and extensions: `%APPDATA%\spicetify`, `~/.config/spicetify`.
+    pub spicetify_userdata: PathBuf,
+    /// The Spicetify CLI's folder: `%LOCALAPPDATA%\spicetify`, `~/.spicetify`.
+    pub spicetify_cli_dir: PathBuf,
+    /// Pantry's own data: `%APPDATA%\Spicetify Pantry`, `~/.local/share/spicetify-pantry`.
+    pub data_dir: PathBuf,
+    /// The data folder before #49 (`%APPDATA%\Pantry`), moved over on first use. None on Linux.
+    pub old_data_dir: Option<PathBuf>,
+    /// Spotify installs Spicetify can't patch: (name, folder, entry-name prefix). Found when the folder
+    /// exists, or with a prefix, when it has an entry starting with it.
+    pub unsupported: Vec<(&'static str, PathBuf, Option<&'static str>)>,
 }
 
+/// The error when Spotify's regular install isn't there.
+pub const NOT_INSTALLED: &str = if cfg!(windows) { "Spotify (regular installer) isn't installed." } else { "Spotify (the .deb from spotify.com) isn't installed." };
+
+/// The Spicetify CLI's file name.
+pub const CLI: &str = if cfg!(windows) { "spicetify.exe" } else { "spicetify" };
+
 impl Roots {
+    #[cfg(windows)]
     pub fn from_env() -> Option<Roots> {
+        let appdata: PathBuf = std::env::var_os("APPDATA")?.into();
+        let local: PathBuf = std::env::var_os("LOCALAPPDATA")?.into();
         Some(Roots {
-            appdata: std::env::var_os("APPDATA")?.into(),
-            localappdata: std::env::var_os("LOCALAPPDATA")?.into(),
+            spotify_exe: appdata.join("Spotify").join("Spotify.exe"),
+            spotify_config: appdata.join("Spotify"),
+            spotify_cache: local.join("Spotify"),
+            spicetify_userdata: appdata.join("spicetify"),
+            spicetify_cli_dir: local.join("spicetify"),
+            data_dir: appdata.join("Spicetify Pantry"),
+            old_data_dir: Some(appdata.join("Pantry")),
+            unsupported: vec![("Microsoft Store", local.join("Packages"), Some("SpotifyAB.SpotifyMusic_"))],
         })
     }
+
+    /// The XDG folders, with their usual defaults under the home folder.
+    #[cfg(not(windows))]
+    pub fn from_env() -> Option<Roots> {
+        let home: PathBuf = std::env::var_os("HOME").filter(|h| !h.is_empty())?.into();
+        let xdg = |var: &str, default: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(default));
+        let (config, cache, data) = (xdg("XDG_CONFIG_HOME", ".config"), xdg("XDG_CACHE_HOME", ".cache"), xdg("XDG_DATA_HOME", ".local/share"));
+        let exe = SPOTIFY_DIRS.iter().map(|d| Path::new(d).join("spotify")).find(|p| p.is_file()).unwrap_or_else(|| Path::new(SPOTIFY_DIRS[0]).join("spotify"));
+        Some(Roots {
+            spotify_exe: exe,
+            spotify_config: config.join("spotify"),
+            spotify_cache: cache.join("spotify"),
+            spicetify_userdata: config.join("spicetify"),
+            spicetify_cli_dir: home.join(".spicetify"),
+            data_dir: data.join("spicetify-pantry"),
+            old_data_dir: None,
+            unsupported: vec![
+                ("Snap", "/snap/spotify".into(), None),
+                ("Flatpak", "/var/lib/flatpak/app/com.spotify.Client".into(), None),
+                ("Flatpak", data.join("flatpak/app/com.spotify.Client"), None),
+            ],
+        })
+    }
+
+    /// A Windows-shaped layout under `base` (`Roaming`, `Local`), for tests and the self-test.
+    pub fn under(base: &Path) -> Roots {
+        let (appdata, local) = (base.join("Roaming"), base.join("Local"));
+        Roots {
+            spotify_exe: appdata.join("Spotify").join(if cfg!(windows) { "Spotify.exe" } else { "spotify" }),
+            spotify_config: appdata.join("Spotify"),
+            spotify_cache: local.join("Spotify"),
+            spicetify_userdata: appdata.join("spicetify"),
+            spicetify_cli_dir: local.join("spicetify"),
+            data_dir: appdata.join("Spicetify Pantry"),
+            old_data_dir: Some(appdata.join("Pantry")),
+            unsupported: vec![("Microsoft Store", local.join("Packages"), Some("SpotifyAB.SpotifyMusic_"))],
+        }
+    }
 }
+
+/// Where Spotify's own `.deb` puts the program, newest layout first.
+#[cfg(not(windows))]
+const SPOTIFY_DIRS: [&str; 2] = ["/usr/share/spotify", "/opt/spotify"];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +101,11 @@ pub struct Spotify {
     pub version: Option<String>,
     pub prefs: PathBuf,
     pub local_storage: PathBuf,
+    /// Spicetify can write into Spotify's program folder. Always true on Windows (it's in `%APPDATA%`); on Linux
+    /// `/usr/share/spotify` belongs to root until the user runs `chmod_commands`.
+    pub writable: bool,
+    /// The commands that make it writable, for the user to run (Pantry never runs sudo). Empty when writable.
+    pub chmod_commands: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -46,28 +124,51 @@ pub struct Spicetify {
 #[serde(rename_all = "camelCase")]
 pub struct Detection {
     pub spotify: Option<Spotify>,
-    /// A Microsoft Store install was found. Spicetify can't patch it, so Pantry only reports it.
-    pub store_spotify: bool,
+    /// A Spotify install Spicetify can't patch (Microsoft Store, Snap, Flatpak), by name. Pantry only reports it.
+    pub unsupported_spotify: Option<String>,
     pub spicetify: Option<Spicetify>,
 }
 
+/// Can files be created in `dir`? Checked by creating and removing a probe file, which also covers ACLs.
+fn can_write(dir: &Path) -> bool {
+    let probe = dir.join(format!(".pantry-write-test-{}", std::process::id()));
+    let ok = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// Spicetify writes into the program folder and its `Apps` folder; on Linux these need opening up once.
+fn writable(exe: &Path) -> (bool, Vec<String>) {
+    let dir = exe.parent().unwrap_or(Path::new("/"));
+    if cfg!(windows) {
+        return (true, vec![]);
+    }
+    let apps = dir.join("Apps");
+    let ok = can_write(dir) && (!apps.is_dir() || can_write(&apps));
+    let d = dir.display();
+    (ok, if ok { vec![] } else { vec![format!("sudo chmod a+wr {d}"), format!("sudo chmod a+wr -R {d}/Apps")] })
+}
+
 pub fn detect(r: &Roots) -> Detection {
-    let exe = r.appdata.join("Spotify").join("Spotify.exe");
-    let prefs = r.appdata.join("Spotify").join("prefs");
-    let spotify = exe.is_file().then(|| Spotify {
-        version: std::fs::read_to_string(&prefs).ok().and_then(|p| prefs_version(&p)),
-        exe,
-        prefs,
-        local_storage: local_storage_dir(r),
+    let exe = r.spotify_exe.clone();
+    let prefs = r.spotify_config.join("prefs");
+    let spotify = exe.is_file().then(|| {
+        let (writable, chmod_commands) = writable(&exe);
+        Spotify { version: std::fs::read_to_string(&prefs).ok().and_then(|p| prefs_version(&p)), exe, prefs, local_storage: local_storage_dir(r), writable, chmod_commands }
     });
-    let store_spotify = std::fs::read_dir(r.localappdata.join("Packages"))
-        .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("SpotifyAB.SpotifyMusic_")))
-        .unwrap_or(false);
-    let userdata = r.appdata.join("spicetify");
+    let unsupported_spotify = r
+        .unsupported
+        .iter()
+        .find(|(_, dir, prefix)| match prefix {
+            None => dir.is_dir(),
+            Some(p) => std::fs::read_dir(dir).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with(p))).unwrap_or(false),
+        })
+        .map(|(name, _, _)| name.to_string());
+    let userdata = r.spicetify_userdata.clone();
     let ini_path = userdata.join("config-xpui.ini");
     let spicetify = ini_path.is_file().then(|| {
         let ini = Ini::load(&ini_path).unwrap_or_default();
-        let cli = r.localappdata.join("spicetify").join("spicetify.exe");
+        let cli = r.spicetify_cli_dir.join(CLI);
         Spicetify {
             exe: cli.is_file().then_some(cli),
             backup_with: ini.get("Backup", "with").filter(|s| !s.is_empty()).map(str::to_owned),
@@ -76,11 +177,11 @@ pub fn detect(r: &Roots) -> Detection {
             ini: ini_path,
         }
     });
-    Detection { spotify, store_spotify, spicetify }
+    Detection { spotify, unsupported_spotify, spicetify }
 }
 
 pub fn local_storage_dir(r: &Roots) -> PathBuf {
-    r.localappdata.join("Spotify").join("Browser").join("Local Storage").join("leveldb")
+    r.spotify_cache.join("Browser").join("Local Storage").join("leveldb")
 }
 
 /// `app.last-launched-version="1.3.10.2586.g81a118a22460"` → `1.3.10.2586.g81a118a22460`.
@@ -116,18 +217,50 @@ mod tests {
     #[test]
     fn detects_a_fake_install() {
         let t = tempfile::tempdir().unwrap();
-        let r = Roots { appdata: t.path().join("Roaming"), localappdata: t.path().join("Local") };
-        std::fs::create_dir_all(r.appdata.join("Spotify")).unwrap();
-        std::fs::create_dir_all(r.appdata.join("spicetify")).unwrap();
-        std::fs::create_dir_all(r.localappdata.join("Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0")).unwrap();
-        std::fs::write(r.appdata.join("Spotify/Spotify.exe"), b"").unwrap();
-        std::fs::write(r.appdata.join("Spotify/prefs"), "app.last-launched-version=\"1.3.10.2586.gabc\"\n").unwrap();
-        std::fs::write(r.appdata.join("spicetify/config-xpui.ini"), "[Backup]\nversion = 1.3.10.2586.gabc\nwith    = 2.46.7\n").unwrap();
+        let r = Roots::under(t.path());
+        std::fs::create_dir_all(&r.spotify_config).unwrap();
+        std::fs::create_dir_all(&r.spicetify_userdata).unwrap();
+        assert_eq!(detect(&r).unsupported_spotify, None);
+        std::fs::create_dir_all(t.path().join("Local/Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0")).unwrap();
+        std::fs::write(&r.spotify_exe, b"").unwrap();
+        std::fs::write(r.spotify_config.join("prefs"), "app.last-launched-version=\"1.3.10.2586.gabc\"\n").unwrap();
+        std::fs::write(r.spicetify_userdata.join("config-xpui.ini"), "[Backup]\nversion = 1.3.10.2586.gabc\nwith    = 2.46.7\n").unwrap();
         let d = detect(&r);
-        assert_eq!(d.spotify.unwrap().version.as_deref(), Some("1.3.10.2586.gabc"));
-        assert!(d.store_spotify);
+        let sp = d.spotify.unwrap();
+        assert_eq!(sp.version.as_deref(), Some("1.3.10.2586.gabc"));
+        assert!(sp.writable && sp.chmod_commands.is_empty(), "a folder of the user's is writable");
+        assert_eq!(d.unsupported_spotify.as_deref(), Some("Microsoft Store"));
         let s = d.spicetify.unwrap();
         assert_eq!(s.backup_with.as_deref(), Some("2.46.7"));
         assert!(s.exe.is_none());
+    }
+
+    /// A program folder the user can't write to gets the two chmod commands (Linux, `/usr/share/spotify`).
+    #[cfg(unix)]
+    #[test]
+    fn read_only_program_folder_gets_chmod_commands() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("spotify");
+        std::fs::create_dir_all(dir.join("Apps")).unwrap();
+        std::fs::write(dir.join("spotify"), b"").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (ok, cmds) = writable(&dir.join("spotify"));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // root can write anywhere, so the check only means something as a normal user
+        if !can_write(Path::new("/")) {
+            assert!(!ok);
+            assert_eq!(cmds, vec![format!("sudo chmod a+wr {}", dir.display()), format!("sudo chmod a+wr -R {}/Apps", dir.display())]);
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_folders_follow_xdg() {
+        let r = Roots::from_env().unwrap();
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert!(r.spicetify_cli_dir == home.join(".spicetify"));
+        assert!(r.spotify_config.ends_with("spotify") && r.spotify_cache.ends_with("spotify"));
+        assert!(r.data_dir.ends_with("spicetify-pantry") && r.old_data_dir.is_none());
     }
 }

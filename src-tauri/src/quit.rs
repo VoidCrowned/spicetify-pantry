@@ -1,7 +1,9 @@
-//! "Close Spotify for me" (#43) for a Spotify started without Pantry's port: brings Spotify's window to the front
-//! and sends its own quit shortcut, Ctrl+Shift+Q (the same as File → Exit). Never a forced kill.
-//! Guards: Pantry must be the active window (only after a click in Pantry), and the keys are sent only if the
-//! active window then belongs to Spotify.exe, so they can't reach another app.
+//! "Close Spotify for me" (#43) for a Spotify started without Pantry's port. Never a forced kill.
+//! Windows: brings Spotify's window to the front and sends its own quit shortcut, Ctrl+Shift+Q (the same as
+//! File → Exit). Guards: Pantry must be the active window (only after a click in Pantry), and the keys are sent
+//! only if the active window then belongs to Spotify.exe, so they can't reach another app.
+//! Linux: Spotify ignores SIGTERM, but answers the standard media player (MPRIS) Quit call over D-Bus, which
+//! exits it the same way File → Exit does (docs/findings.md §8).
 
 use std::time::Duration;
 
@@ -12,7 +14,9 @@ pub enum Refused {
     NoWindow,
     /// Something else came to the front: nothing was sent.
     FocusLost,
-    /// The keys were sent, but Spotify is still running.
+    /// Linux: Spotify didn't answer the D-Bus Quit call.
+    NoAnswer,
+    /// The keys (or the Quit call) were sent, but Spotify is still running.
     StillRunning,
 }
 
@@ -21,6 +25,7 @@ impl std::fmt::Display for Refused {
         f.write_str(match self {
             Refused::NotActive => "Pantry has to be the active window for this. Click into Pantry, then try again.",
             Refused::NoWindow => "Couldn't find Spotify's window. Exit it via ⋯ → File → Exit, or right-click its tray icon → Quit.",
+            Refused::NoAnswer => "Spotify didn't answer the request to quit. Exit it via ⋯ → File → Exit, or right-click its tray icon → Quit.",
             Refused::FocusLost => "Spotify didn't come to the front, so Pantry sent nothing. Try again, or exit it via ⋯ → File → Exit.",
             Refused::StillRunning => "Spotify didn't exit. Exit it via ⋯ → File → Exit, or right-click its tray icon → Quit.",
         })
@@ -93,9 +98,38 @@ pub fn quit_spotify(exe: Option<&std::path::Path>, timeout: Duration) -> Result<
 }
 
 #[cfg(not(windows))]
-pub fn quit_spotify(_exe: Option<&std::path::Path>, _timeout: Duration) -> Result<(), Refused> {
-    Err(Refused::NoWindow)
+pub fn quit_spotify(_exe: Option<&std::path::Path>, timeout: Duration) -> Result<(), Refused> {
+    use std::time::Instant;
+    if !crate::spotify::is_running() {
+        return Ok(());
+    }
+    let t0 = Instant::now();
+    // A Spotify that's still starting (e.g. right after `spicetify apply`) registers its MPRIS name a few
+    // seconds late, so the call is retried until it's answered.
+    loop {
+        if std::process::Command::new("dbus-send").args(MPRIS_QUIT).output().is_ok_and(|o| o.status.success()) {
+            break;
+        }
+        if !crate::spotify::is_running() {
+            return Ok(());
+        }
+        if t0.elapsed() >= timeout {
+            return Err(Refused::NoAnswer);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    while t0.elapsed() < timeout {
+        if !crate::spotify::is_running() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    Err(Refused::StillRunning)
 }
+
+/// `dbus-send` arguments for Spotify's MPRIS Quit.
+#[cfg(not(windows))]
+const MPRIS_QUIT: [&str; 5] = ["--session", "--print-reply", "--dest=org.mpris.MediaPlayer2.spotify", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Quit"];
 
 #[cfg(windows)]
 mod win {
@@ -158,10 +192,12 @@ mod win {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn exe_is_spotify(path: &str) -> bool {
     path.rsplit(['\\', '/']).next().is_some_and(|f| f.eq_ignore_ascii_case("spotify.exe"))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn is_main_window(class: &str, title: &str) -> bool {
     class.starts_with("Chrome_WidgetWin") && !title.trim().is_empty()
 }
@@ -180,6 +216,7 @@ mod tests {
         assert!(!is_main_window("OleMainThreadWndClass", "OleMainThreadWndName"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn refuses_when_pantry_is_not_active() {
         // Under the test runner Pantry has no window, so it's never the active one: nothing is touched.

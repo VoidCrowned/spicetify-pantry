@@ -53,11 +53,20 @@ pub fn run(roots: &Roots, dir: &Path, progress: Progress) -> SelfTest {
     let det = detect::detect(roots);
 
     progress("Checking Spotify and Spicetify…");
-    t.add("Spotify (regular installer) found", det.spotify.as_ref().map(|s| s.exe.display().to_string()).ok_or_else(|| "not found in %APPDATA%\\Spotify".into()));
+    t.add("Spotify (regular installer) found", det.spotify.as_ref().map(|s| s.exe.display().to_string()).ok_or_else(|| format!("not found at {}", roots.spotify_exe.display())));
     t.add("Spotify version readable", det.spotify.as_ref().and_then(|s| s.version.clone()).ok_or_else(|| "no app.last-launched-version in prefs".into()));
     t.add("Local Storage folder found", det.spotify.as_ref().map(|s| s.local_storage.clone()).filter(|p| p.is_dir()).map(|p| p.display().to_string()).ok_or_else(|| "missing".into()));
-    t.add("Not a Microsoft Store install only", ok_if(det.spotify.is_some() || !det.store_spotify, "ok", "only the Microsoft Store version is installed; Spicetify needs the regular installer"));
-    t.add("config-xpui.ini found", det.spicetify.as_ref().map(|s| s.ini.display().to_string()).ok_or_else(|| "not found in %APPDATA%\\spicetify".into()));
+    t.add(
+        "Not an unsupported install only",
+        match (&det.spotify, &det.unsupported_spotify) {
+            (None, Some(name)) => Err(format!("only the {name} version is installed; Spicetify needs the regular one")),
+            _ => Ok("ok".into()),
+        },
+    );
+    if let Some(s) = &det.spotify {
+        t.add("Spicetify can write to Spotify's folder", ok_if(s.writable, "ok", format!("run: {}", s.chmod_commands.join(" && "))));
+    }
+    t.add("config-xpui.ini found", det.spicetify.as_ref().map(|s| s.ini.display().to_string()).ok_or_else(|| format!("not found in {}", roots.spicetify_userdata.display())));
     let cli = det.spicetify.as_ref().and_then(|s| s.exe.clone());
     t.add("Spicetify CLI runs", cli.as_ref().and_then(|e| spotify::spicetify_version(e)).ok_or_else(|| "spicetify -v failed".into()));
     let bnk = spotify::offline_bnk(roots);
@@ -279,6 +288,7 @@ fn leveldb_fixture() -> Result<String, String> {
 }
 
 /// The offline parts of installing Spicetify (#36): picking the download, unpacking it, merging PATH.
+#[cfg(windows)]
 fn installer_fixture() -> Result<String, String> {
     use crate::install;
     let rel = serde_json::json!({ "tag_name": "v2.42.1", "assets": [{ "name": format!("spicetify-2.42.1-windows-{}.zip", install::arch()), "browser_download_url": "https://x/z" }] });
@@ -294,5 +304,29 @@ fn installer_fixture() -> Result<String, String> {
         v == "2.42.1" && url == "https://x/z" && n == 2 && exe && path.as_deref() == Some(r"C:\bin;C:\sp"),
         format!("{} download picked, unpacked, PATH merged", install::arch()),
         format!("version {v}, url {url}, files {n}, exe {exe}, PATH {path:?}"),
+    )
+}
+
+/// The offline parts of installing Spicetify on Linux: picking the download, unpacking it with its executable
+/// bit, the shell startup file that gets the PATH line.
+#[cfg(not(windows))]
+fn installer_fixture() -> Result<String, String> {
+    use crate::install;
+    use std::os::unix::fs::PermissionsExt;
+    let name = install::asset_name("2.46.7", install::arch());
+    let rel = serde_json::json!({ "tag_name": "v2.46.7", "assets": [{ "name": name, "browser_download_url": "https://x/t" }] });
+    let (v, url) = install::asset_url(&rel, install::arch())?;
+    let dir = std::env::temp_dir().join(format!("pantry-selftest-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let n = install::unpack_tar(&install::sample_tar(), &dir);
+    let exe = std::fs::metadata(dir.join(crate::detect::CLI)).is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
+    let _ = std::fs::remove_dir_all(&dir);
+    let n = n?;
+    let rc = install::shell_rc("/usr/bin/zsh", Path::new("/home/a"), None, Path::new("/home/a/.spicetify"));
+    let rc_ok = rc.len() == 1 && rc[0].0 == Path::new("/home/a/.zshrc") && rc[0].1 == "export PATH=$PATH:/home/a/.spicetify";
+    ok_if(
+        v == "2.46.7" && url == "https://x/t" && n == 2 && exe && rc_ok,
+        format!("{name} picked, unpacked executable, PATH line for zsh"),
+        format!("version {v}, url {url}, files {n}, executable {exe}, zshrc {rc:?}"),
     )
 }

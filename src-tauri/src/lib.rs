@@ -19,16 +19,18 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter};
 
 fn roots() -> Result<detect::Roots, String> {
-    detect::Roots::from_env().ok_or_else(|| "APPDATA / LOCALAPPDATA not set".into())
+    detect::Roots::from_env().ok_or_else(|| if cfg!(windows) { "APPDATA / LOCALAPPDATA not set" } else { "HOME not set" }.into())
 }
 
-/// `%APPDATA%\Spicetify Pantry\profiles`. The first call moves profiles over from the old `%APPDATA%\Pantry` (#49).
+/// `<data dir>/profiles`. On Windows the first call moves profiles over from the old `%APPDATA%\Pantry` (#49).
 pub fn profiles_dir(r: &detect::Roots) -> PathBuf {
     static MOVED: std::sync::Once = std::sync::Once::new();
     MOVED.call_once(|| {
-        profile::move_data_dir(&r.appdata.join("Pantry"), &r.appdata.join("Spicetify Pantry"));
+        if let Some(old) = &r.old_data_dir {
+            profile::move_data_dir(old, &r.data_dir);
+        }
     });
-    r.appdata.join("Spicetify Pantry").join("profiles")
+    r.data_dir.join("profiles")
 }
 
 fn progress(app: &AppHandle) -> impl Fn(&str) + Sync + '_ {
@@ -48,6 +50,8 @@ struct Status {
     spotify_state: spotify::State,
     spicetify_version: Option<String>,
     profiles_dir: PathBuf,
+    /// `windows` or `linux`, for wording in the window.
+    os: &'static str,
 }
 
 #[tauri::command]
@@ -56,7 +60,7 @@ async fn status() -> Result<Status, String> {
     blocking(move || {
         let detection = detect::detect(&r);
         let spicetify_version = detection.spicetify.as_ref().and_then(|s| s.exe.as_ref()).and_then(|e| spotify::spicetify_version(e));
-        Status { spotify_state: spotify::state(), spicetify_version, profiles_dir: profiles_dir(&r), detection }
+        Status { spotify_state: spotify::state(), spicetify_version, profiles_dir: profiles_dir(&r), detection, os: std::env::consts::OS }
     })
     .await
 }
@@ -187,9 +191,10 @@ async fn import_profile(path: PathBuf) -> Result<transfer::Imported, String> {
     blocking(move || transfer::import(&profiles_dir(&r), &path, chrono::Utc::now())).await?
 }
 
-/// `%APPDATA%\Spicetify Pantry`
+/// `%APPDATA%\Spicetify Pantry`, `~/.local/share/spicetify-pantry`; after the move from the old folder.
 fn data_dir(r: &detect::Roots) -> PathBuf {
-    profiles_dir(r).parent().map(PathBuf::from).unwrap_or_else(|| r.appdata.join("Spicetify Pantry"))
+    profiles_dir(r);
+    r.data_dir.clone()
 }
 
 #[tauri::command]
@@ -216,7 +221,8 @@ async fn delete_profile(id: String) -> Result<(), String> {
     blocking(move || profile::delete(&profiles_dir(&r), &id)).await?
 }
 
-/// Closes Spotify the clean way: over CDP when Pantry is connected, else with its own Ctrl+Shift+Q.
+/// Closes Spotify the clean way: over CDP when Pantry is connected, else with its own quit (Ctrl+Shift+Q on
+/// Windows, the media player Quit call on Linux).
 fn close_spotify_now() -> Result<(), String> {
     if cdp::port_open(cdp::PORT) {
         spotify::close(std::time::Duration::from_secs(30))
@@ -234,7 +240,7 @@ async fn close_spotify() -> Result<(), String> {
 /// Starts Spotify with Pantry's connection; if it's open without it, closes it first (#59).
 fn start_spotify_now() -> Result<(), String> {
     let r = roots()?;
-    let exe = detect::detect(&r).spotify.map(|s| s.exe).ok_or("Spotify (regular installer) isn't installed.")?;
+    let exe = detect::detect(&r).spotify.map(|s| s.exe).ok_or(detect::NOT_INSTALLED)?;
     match spotify::state() {
         spotify::State::Connected => return Ok(()),
         spotify::State::RunningWithoutPort => close_spotify_now()?,
@@ -263,13 +269,14 @@ async fn open_profiles_folder(app: AppHandle) -> Result<(), String> {
     app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
-/// Headless mode for automated checks: `pantry.exe --cli <command> [args] <out.json>`.
+/// Headless mode for automated checks: `pantry --cli <command> [args] <out.json>` (`pantry.exe` on Windows).
 /// Commands: `self-test`, `capture`, `list`, `restore <id> [--include-spotify] [--acknowledge]`,
-/// `export <id> <file> [--share]`, `import <file>`, `rename <id> <name>` (empty name clears it), `delete <id>`, `close-spotify`, `start-spotify`.
+/// `export <id> <file> [--share]`, `import <file>`, `rename <id> <name>` (empty name clears it), `delete <id>`, `close-spotify`, `start-spotify`,
+/// `install-spicetify` (latest release; Spotify must be closed).
 /// The release build has no console, so results go to the JSON file; progress lines go to `<out.json>.log`.
 pub fn cli(args: &[String]) -> i32 {
     let Some(out) = args.last().filter(|a| a.ends_with(".json")) else {
-        eprintln!("usage: pantry --cli <self-test|capture|list|restore <id>|export <id> <file>|import <file>|rename <id> <name>|delete <id>|close-spotify|start-spotify> <out.json>");
+        eprintln!("usage: pantry --cli <self-test|capture|list|restore <id>|export <id> <file>|import <file>|rename <id> <name>|delete <id>|close-spotify|start-spotify|install-spicetify> <out.json>");
         return 2;
     };
     let log = std::sync::Mutex::new(std::fs::File::create(format!("{out}.log")).ok());
@@ -321,6 +328,10 @@ pub fn cli(args: &[String]) -> i32 {
         "start-spotify" => match start_spotify_now() {
             Ok(()) => (0, serde_json::json!({ "connected": spotify::state() == spotify::State::Connected })),
             Err(e) => (1, serde_json::json!({ "connected": false, "error": e })),
+        },
+        "install-spicetify" => match install::install(&r, &progress) {
+            Ok(v) => (0, serde_json::json!({ "installed": v })),
+            Err(e) => (1, serde_json::json!({ "error": e })),
         },
         "close-spotify" => match close_spotify_now() {
             Ok(()) => (0, serde_json::json!({ "closed": true })),

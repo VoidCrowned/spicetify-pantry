@@ -107,3 +107,21 @@ Self-tests use `gpb:selftest:*` / `gcb:selftest:*` while they run; the `gpb:` / 
 ## 7. Smart App Control blocks unsigned builds
 
 Windows 11's Smart App Control (`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy` → `VerifiedAndReputablePolicyState`: 0 off, 1 on, 2 evaluation) blocked unsigned Pantry builds with "blocked by your organization's Device Guard policy" (Code Integrity events 3033/3077/3118). The first build ran, the next ones were blocked. On my dev laptop it's now off. Every user with Smart App Control on hits this: Pantry stays unsigned, because a certificate from a Microsoft-trusted CA costs money every year and this is a hobby project (#28, closed as not planned). Updates are signed with Pantry's own update key (#39), which the updater checks but Windows doesn't.
+
+## 8. Linux: Ubuntu with Spotify's `.deb` (#75)
+Checked on Ubuntu 26.04 (WSL with WSLg), Spotify 1.3.4.258 from `repository.spotify.com`, Spicetify 2.46.7.
+
+| What | Windows | Linux |
+|---|---|---|
+| Program | `%APPDATA%\Spotify\Spotify.exe` | `/usr/share/spotify/spotify` (`/usr/bin/spotify` links to it) |
+| prefs | `%APPDATA%\Spotify\prefs` | `~/.config/spotify/prefs` |
+| Browser data, `offline.bnk` | `%LOCALAPPDATA%\Spotify` | `~/.cache/spotify` (also Chromium's `--user-data-dir`) |
+| Spicetify userdata | `%APPDATA%\spicetify` | `~/.config/spicetify` (`XDG_CONFIG_HOME`) |
+| Spicetify CLI | `%LOCALAPPDATA%\spicetify\spicetify.exe` | `~/.spicetify/spicetify` |
+
+- `--remote-debugging-port=9222` works the same; the page list is the same as on Windows.
+- `/usr/share/spotify` belongs to root. Spicetify needs `sudo chmod a+wr /usr/share/spotify` and `sudo chmod a+wr -R /usr/share/spotify/Apps` once (Spicetify's own Linux instructions).
+- Spotify ignores SIGTERM: the main process kept running for 25 s. The MPRIS `org.mpris.MediaPlayer2.Quit` call over the session D-Bus (`dbus-send`) exits it cleanly in about 2 s, like File → Exit.
+- All Spotify processes are named `spotify` (`/proc/<pid>/stat`); a child Pantry started stays a zombie until it's waited for.
+- Spicetify's `install.sh` unpacks `spicetify-<v>-linux-amd64.tar.gz` into `~/.spicetify` and appends `export PATH=$PATH:~/.spicetify` to `.zshrc` (in `$ZDOTDIR` when set), `.bashrc`/`.bash_profile` when they exist, or fish's `config.fish`.
+- Snap (`/snap/spotify`) and Flatpak (`com.spotify.Client`) installs are read-only or sandboxed; not supported yet.

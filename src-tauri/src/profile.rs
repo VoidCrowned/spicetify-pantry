@@ -319,17 +319,21 @@ pub fn rename(dir: &Path, id: &str, name: &str) -> Result<Option<String>, String
     Ok(p.name)
 }
 
-/// Deletes profile `id` from `dir`: to the Recycle Bin, so a mis-click can be undone (permanently in unit tests).
+/// Deletes profile `id` from `dir`: to the Recycle Bin (Trash on Linux), so a mis-click can be undone
+/// (permanently in unit tests).
 pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
     let p = path_of(dir, id).map_err(|e| e.to_string())?;
     if !p.is_file() {
         return Err(format!("There's no profile {id}."));
     }
     #[cfg(not(test))]
-    return trash::delete(&p).map_err(|e| format!("couldn't move {id} to the Recycle Bin: {e}"));
+    return trash::delete(&p).map_err(|e| format!("couldn't move {id} to the {TRASH}: {e}"));
     #[cfg(test)]
     return std::fs::remove_file(&p).map_err(|e| e.to_string());
 }
+
+/// What the OS calls the place deleted files go.
+pub const TRASH: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
 
 /// Moves profiles from the old data folder (`%APPDATA%\Pantry`, before #49) to the new one. Never overwrites:
 /// an identical file is just dropped, a different one with the same name is kept as `-2`, `-3`…
