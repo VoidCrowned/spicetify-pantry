@@ -370,7 +370,7 @@ pub fn connect(det: &Detection, progress: Progress) -> Result<(), CaptureError> 
 pub fn capture(roots: &Roots, dir: &Path, reason: &str, progress: Progress) -> Result<(Profile, PathBuf), CaptureError> {
     let det = crate::detect::detect(roots);
     if det.spotify.is_none() {
-        return Err(CaptureError::Other("Spotify (regular installer) isn't installed.".into()));
+        return Err(CaptureError::Other(crate::detect::NOT_INSTALLED.into()));
     }
     let cli_version = det.spicetify.as_ref().and_then(|s| s.exe.as_ref()).and_then(|e| spotify::spicetify_version(e));
     let (live, source) = match connect(&det, progress) {
@@ -410,12 +410,12 @@ mod tests {
     use serde_json::json;
 
     fn fake(t: &Path) -> (Roots, Detection) {
-        let r = Roots { appdata: t.join("Roaming"), localappdata: t.join("Local") };
-        let ud = r.appdata.join("spicetify");
+        let r = Roots::under(t);
+        let ud = r.spicetify_userdata.clone();
         std::fs::create_dir_all(ud.join("Extensions")).unwrap();
         std::fs::create_dir_all(ud.join("CustomApps/marketplace")).unwrap();
-        std::fs::create_dir_all(r.appdata.join("Spotify")).unwrap();
-        std::fs::write(r.appdata.join("Spotify/Spotify.exe"), b"").unwrap();
+        std::fs::create_dir_all(&r.spotify_config).unwrap();
+        std::fs::write(&r.spotify_exe, b"").unwrap();
         std::fs::write(ud.join("Extensions/gradientBars.js"), "const K = \"gpb:settings\";").unwrap();
         std::fs::write(ud.join("Extensions/unused.js"), "x").unwrap();
         std::fs::write(ud.join("CustomApps/marketplace/extension.js"), "console.log(\"Initializing Spicetify Marketplace v1.0.12\");").unwrap();

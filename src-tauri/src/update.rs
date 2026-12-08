@@ -30,21 +30,26 @@ pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
     it.next().is_none().then_some(t)
 }
 
-/// Problems with a feed, or an empty list when the updater can use it.
+/// The feed entry this build updates from: the updater tries `<os>-<arch>-<bundle>` first. Windows releases
+/// keep the plain `windows-x86_64` key, which the updater falls back to.
+pub const PLATFORM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64-deb" };
+
+/// Problems with a feed, or an empty list when the updater can use it. Every release has a Windows build;
+/// each entry must point at this repo's releases and carry a signature.
 pub fn feed_problems(f: &Feed) -> Vec<String> {
     let mut bad = vec![];
     if parse_version(&f.version).is_none() {
         bad.push(format!("version {:?} isn't x.y.z", f.version));
     }
-    match f.platforms.get("windows-x86_64") {
-        None => bad.push("no windows-x86_64 entry".into()),
-        Some(p) => {
-            if !p.url.starts_with("https://github.com/VoidCrowned/spicetify-pantry/releases/download/") {
-                bad.push(format!("unexpected download URL {}", p.url));
-            }
-            if p.signature.trim().is_empty() {
-                bad.push("empty signature".into());
-            }
+    if !f.platforms.contains_key("windows-x86_64") {
+        bad.push("no windows-x86_64 entry".into());
+    }
+    for (key, p) in &f.platforms {
+        if !p.url.starts_with("https://github.com/VoidCrowned/spicetify-pantry/releases/download/") {
+            bad.push(format!("{key}: unexpected download URL {}", p.url));
+        }
+        if p.signature.trim().is_empty() {
+            bad.push(format!("{key}: empty signature"));
         }
     }
     bad
@@ -112,6 +117,13 @@ pub fn check_feed(current: &str) -> FeedCheck {
     if !bad.is_empty() {
         return FeedCheck::Bad(bad.join("; "));
     }
+    if !f.platforms.contains_key(PLATFORM) {
+        // Releases older than this build may come from before there was a build for this OS.
+        return match (parse_version(&f.version), parse_version(current)) {
+            (Some(a), Some(b)) if a < b => FeedCheck::Skip(format!("the latest release ({}) has no {PLATFORM} build yet", f.version)),
+            _ => FeedCheck::Bad(format!("no {PLATFORM} entry")),
+        };
+    }
     match (parse_version(&f.version), parse_version(current)) {
         (Some(a), Some(b)) if a > b => FeedCheck::Ok(format!("{} available (running {current})", f.version)),
         _ => FeedCheck::Ok(format!("up to date ({current}; latest release {})", f.version)),
@@ -144,6 +156,11 @@ mod tests {
         assert!(feed_problems(&feed("0.5.0", url, "c2ln")).is_empty());
         assert_eq!(feed_problems(&feed("0.5", url, "c2ln")).len(), 1);
         assert_eq!(feed_problems(&feed("0.5.0", "https://example.com/x.exe", "")).len(), 2);
+        let mut f = feed("0.7.0", url, "c2ln");
+        f.platforms.insert("linux-x86_64-deb".into(), Platform { signature: String::new(), url: url.into() });
+        assert_eq!(feed_problems(&f), vec!["linux-x86_64-deb: empty signature".to_string()]);
+        f.platforms.remove("windows-x86_64");
+        assert!(feed_problems(&f).iter().any(|p| p == "no windows-x86_64 entry"));
     }
 
     #[test]

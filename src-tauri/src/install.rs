@@ -1,9 +1,10 @@
-//! Installs the Spicetify CLI when it's missing (#36). Does what the official `install.ps1` does, without its
-//! questions: latest release from GitHub → unpack into `%LOCALAPPDATA%\spicetify` → add that folder to the
-//! user PATH → `spicetify config` creates `config-xpui.ini`.
+//! Installs the Spicetify CLI when it's missing (#36). Does what the official `install.ps1` (Windows) and
+//! `install.sh` (Linux) do, without their questions: latest release from GitHub → unpack into
+//! `%LOCALAPPDATA%\spicetify` or `~/.spicetify` → add that folder to the user PATH (registry on Windows, the
+//! shell's startup file on Linux) → `spicetify config` creates `config-xpui.ini`.
 
 use crate::capture::Progress;
-use crate::detect::Roots;
+use crate::detect::{Roots, CLI};
 use crate::spotify;
 use serde_json::Value;
 use std::io::{Cursor, Read};
@@ -14,6 +15,7 @@ use std::time::Duration;
 const LATEST: &str = "https://api.github.com/repos/spicetify/cli/releases/latest";
 
 /// `x64`, `arm64` or `x32`, picked the same way as `install.ps1`.
+#[cfg(windows)]
 pub fn arch() -> &'static str {
     match std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_default().to_ascii_uppercase().as_str() {
         "AMD64" => "x64",
@@ -22,11 +24,22 @@ pub fn arch() -> &'static str {
     }
 }
 
-/// The version and zip URL for this architecture, from the GitHub release JSON.
+/// `amd64` or `arm64`, picked the same way as `install.sh`.
+#[cfg(not(windows))]
+pub fn arch() -> &'static str {
+    if std::env::consts::ARCH == "aarch64" { "arm64" } else { "amd64" }
+}
+
+/// The release file for this OS: `spicetify-2.46.7-windows-x64.zip`, `spicetify-2.46.7-linux-amd64.tar.gz`.
+pub fn asset_name(v: &str, arch: &str) -> String {
+    if cfg!(windows) { format!("spicetify-{v}-windows-{arch}.zip") } else { format!("spicetify-{v}-linux-{arch}.tar.gz") }
+}
+
+/// The version and download URL for this OS and architecture, from the GitHub release JSON.
 pub fn asset_url(release: &Value, arch: &str) -> Result<(String, String), String> {
     let tag = release["tag_name"].as_str().ok_or("the release has no version")?;
     let v = tag.trim_start_matches('v');
-    let name = format!("spicetify-{v}-windows-{arch}.zip");
+    let name = asset_name(v, arch);
     release["assets"]
         .as_array()
         .into_iter()
@@ -60,8 +73,68 @@ pub fn unpack(zip: &[u8], dest: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
+/// Unpacks a `.tar.gz` into `dest` with the system `tar`, which keeps the CLI's executable bit and refuses
+/// entries with `..`. Returns how many files it unpacked.
+#[cfg(not(windows))]
+pub fn unpack_tar(tgz: &[u8], dest: &Path) -> Result<usize, String> {
+    std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let file = dest.join(".pantry-download.tar.gz");
+    std::fs::write(&file, tgz).map_err(|e| format!("{}: {e}", file.display()))?;
+    let o = Command::new("tar").arg("xzvf").arg(&file).arg("-C").arg(dest).output();
+    let _ = std::fs::remove_file(&file);
+    let o = o.map_err(|e| format!("couldn't run tar: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("damaged download: {}", String::from_utf8_lossy(&o.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty() && !l.ends_with('/')).count())
+}
+
+/// The shell startup files and the line `install.sh` adds to them: `.zshrc` (in `$ZDOTDIR` when set), `.bashrc`
+/// and `.bash_profile` when they exist, fish's `config.fish`. `create` says whether a missing file is created
+/// (zsh and fish, like `install.sh`). An unknown shell gets none.
+pub fn shell_rc(shell: &str, home: &Path, zdotdir: Option<&Path>, dir: &Path) -> Vec<(PathBuf, String, bool)> {
+    let line = format!("export PATH=$PATH:{}", dir.display());
+    let name = shell.rsplit('/').next().unwrap_or("");
+    match name {
+        "zsh" => vec![(zdotdir.unwrap_or(home).join(".zshrc"), line, true)],
+        "bash" => [".bashrc", ".bash_profile"].iter().map(|f| home.join(f)).filter(|f| f.is_file()).map(|f| (f, line.clone(), false)).collect(),
+        "fish" => vec![(home.join(".config/fish/config.fish"), format!("fish_add_path {}", dir.display()), true)],
+        _ => vec![],
+    }
+}
+
+/// Adds `dir` to PATH in the shell's startup files, unless a file already mentions it. Returns whether
+/// something changed. Takes effect in new terminals; Pantry itself calls the CLI by its full path.
+#[cfg(not(windows))]
+fn add_to_path(dir: &Path, _legacy: &Path) -> Result<bool, String> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME not set")?);
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let zdotdir = std::env::var_os("ZDOTDIR").filter(|z| !z.is_empty()).map(PathBuf::from);
+    let mut changed = false;
+    for (rc, line, create) in shell_rc(&shell, &home, zdotdir.as_deref(), dir) {
+        let old = match std::fs::read_to_string(&rc) {
+            Ok(t) => t,
+            Err(_) if create => String::new(),
+            Err(_) => continue,
+        };
+        if old.contains(&dir.display().to_string()) {
+            continue;
+        }
+        let sep = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+        if let Some(d) = rc.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&rc).map_err(|e| format!("{}: {e}", rc.display()))?;
+        writeln!(f, "{sep}{line}").map_err(|e| format!("{}: {e}", rc.display()))?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
 /// The user PATH with `dir` added once and the old `%USERPROFILE%\spicetify-cli` folder removed, like `install.ps1`.
 /// Returns None when nothing needs to change.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn merged_path(old: &str, dir: &str, legacy: &str) -> Option<String> {
     let same = |a: &str, b: &str| a.trim_end_matches('\\').eq_ignore_ascii_case(b.trim_end_matches('\\'));
     let parts: Vec<&str> = old.split(';').filter(|p| !p.is_empty()).collect();
@@ -72,6 +145,7 @@ pub fn merged_path(old: &str, dir: &str, legacy: &str) -> Option<String> {
     (kept != parts).then(|| kept.join(";"))
 }
 
+#[cfg(windows)]
 fn powershell(script: &str, env: Option<(&str, &str)>) -> Result<String, String> {
     let mut c = Command::new("powershell");
     c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
@@ -86,6 +160,7 @@ fn powershell(script: &str, env: Option<(&str, &str)>) -> Result<String, String>
 }
 
 /// Adds the folder to the user PATH in the registry. Not with `setx`: that cuts PATH off at 1024 characters.
+#[cfg(windows)]
 fn add_to_path(dir: &Path, legacy: &Path) -> Result<bool, String> {
     let old = powershell("[Environment]::GetEnvironmentVariable('PATH','User')", None)?;
     match merged_path(&old, &dir.display().to_string(), &legacy.display().to_string()) {
@@ -121,20 +196,23 @@ pub fn install(roots: &Roots, progress: Progress) -> Result<String, String> {
     let release: Value = serde_json::from_slice(&get(LATEST, 1 << 20)?).map_err(|e| format!("GitHub's answer isn't valid: {e}"))?;
     let (version, url) = asset_url(&release, arch())?;
     progress(&format!("Downloading Spicetify v{version}…"));
-    let zip = get(&url, 100 << 20)?;
+    let bytes = get(&url, 100 << 20)?;
     progress(&format!("Installing Spicetify v{version}…"));
-    let dir = roots.localappdata.join("spicetify");
-    unpack(&zip, &dir)?;
-    let exe = dir.join("spicetify.exe");
+    let dir = roots.spicetify_cli_dir.clone();
+    #[cfg(windows)]
+    unpack(&bytes, &dir)?;
+    #[cfg(not(windows))]
+    unpack_tar(&bytes, &dir)?;
+    let exe = dir.join(CLI);
     if !exe.is_file() {
-        return Err("the download has no spicetify.exe".into());
+        return Err(format!("the download has no {CLI}"));
     }
     let legacy = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("spicetify-cli");
     add_to_path(&dir, &legacy).map_err(|e| format!("couldn't add Spicetify to PATH: {e}"))?;
-    let running = spotify::spicetify_version(&exe).ok_or("spicetify.exe was installed but doesn't run")?;
+    let running = spotify::spicetify_version(&exe).ok_or(format!("{CLI} was installed but doesn't run"))?;
     progress("Setting up Spicetify…");
     let _ = spotify::spicetify(&exe, &["config"]);
-    if !roots.appdata.join("spicetify").join("config-xpui.ini").is_file() {
+    if !roots.spicetify_userdata.join("config-xpui.ini").is_file() {
         return Err("Spicetify was installed, but didn't create config-xpui.ini".into());
     }
     Ok(running)
@@ -153,11 +231,28 @@ pub fn sample_zip() -> Vec<u8> {
     w.finish().unwrap().into_inner()
 }
 
+/// A tiny `.tar.gz` shaped like the Linux Spicetify release (an executable `spicetify` and `jsHelper/a.js`), made
+/// with the system `tar`, for the tests and the self-test.
+#[cfg(not(windows))]
+pub fn sample_tar() -> Vec<u8> {
+    use std::os::unix::fs::PermissionsExt;
+    let src = std::env::temp_dir().join(format!("pantry-sample-tar-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let _ = std::fs::remove_dir_all(&src);
+    std::fs::create_dir_all(src.join("jsHelper")).unwrap();
+    std::fs::write(src.join("spicetify"), b"#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(src.join("spicetify"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(src.join("jsHelper/a.js"), b"js").unwrap();
+    let out = Command::new("tar").arg("czf").arg("-").arg("-C").arg(&src).args(["spicetify", "jsHelper"]).output().unwrap();
+    let _ = std::fs::remove_dir_all(&src);
+    out.stdout
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(windows)]
     #[test]
     fn picks_the_asset() {
         let r = json!({ "tag_name": "v2.42.1", "assets": [
@@ -189,8 +284,48 @@ mod tests {
         assert!(!t.path().join("evil.txt").exists());
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn picks_the_linux_asset() {
+        let r = json!({ "tag_name": "v2.46.7", "assets": [
+            { "name": "spicetify-2.46.7-darwin-amd64.tar.gz", "browser_download_url": "https://x/mac" },
+            { "name": "spicetify-2.46.7-linux-amd64.tar.gz", "browser_download_url": "https://x/linux" },
+            { "name": "spicetify-2.46.7-windows-x64.zip", "browser_download_url": "https://x/win" }
+        ]});
+        assert_eq!(asset_url(&r, "amd64").unwrap(), ("2.46.7".into(), "https://x/linux".into()));
+        assert!(asset_url(&r, "arm64").is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unpacks_tar_keeping_the_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let n = unpack_tar(&sample_tar(), &t.path().join("d")).unwrap();
+        assert_eq!(n, 2);
+        let mode = std::fs::metadata(t.path().join("d/spicetify")).unwrap().permissions().mode();
+        assert!(mode & 0o100 != 0, "spicetify must stay executable");
+        assert!(!t.path().join("d/.pantry-download.tar.gz").exists());
+        assert!(unpack_tar(b"not a tarball", &t.path().join("e")).is_err());
+    }
+
+    #[test]
+    fn shell_startup_files() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, dir) = (t.path(), Path::new("/home/a/.spicetify"));
+        let line = "export PATH=$PATH:/home/a/.spicetify".to_string();
+        assert_eq!(shell_rc("/usr/bin/zsh", home, None, dir), vec![(home.join(".zshrc"), line.clone(), true)]);
+        assert_eq!(shell_rc("/bin/zsh", home, Some(&home.join("z")), dir)[0].0, home.join("z/.zshrc"));
+        assert!(shell_rc("/bin/bash", home, None, dir).is_empty(), "bash: only files that exist");
+        std::fs::write(home.join(".bashrc"), "").unwrap();
+        assert_eq!(shell_rc("/bin/bash", home, None, dir), vec![(home.join(".bashrc"), line, false)]);
+        assert_eq!(shell_rc("/usr/bin/fish", home, None, dir)[0].1, "fish_add_path /home/a/.spicetify");
+        assert!(shell_rc("/bin/tcsh", home, None, dir).is_empty());
+    }
+
     /// Live: the real latest release downloads, unpacks and runs. Touches only a temp folder.
-    /// `cargo xwin test ... -- --ignored live_download`
+    /// `cargo xwin test ... -- --ignored live_download` (Windows), `cargo test -- --ignored live_download` (Linux)
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_download() {
@@ -198,17 +333,36 @@ mod tests {
         let (v, url) = asset_url(&release, arch()).unwrap();
         let t = tempfile::tempdir().unwrap();
         assert!(unpack(&get(&url, 100 << 20).unwrap(), t.path()).unwrap() > 1);
-        let ran = spotify::spicetify_version(&t.path().join("spicetify.exe")).unwrap();
+        let ran = spotify::spicetify_version(&t.path().join(CLI)).unwrap();
         assert!(ran.contains(&v), "{ran} vs {v}");
         // `spicetify config` creates config-xpui.ini; a temp APPDATA keeps the real one untouched.
         let appdata = t.path().join("Roaming");
         std::fs::create_dir_all(&appdata).unwrap();
-        let o = spotify::hidden(Command::new(t.path().join("spicetify.exe")).arg("config").env("APPDATA", &appdata)).output().unwrap();
+        let o = spotify::hidden(Command::new(t.path().join(CLI)).arg("config").env("APPDATA", &appdata)).output().unwrap();
         assert!(appdata.join("spicetify/config-xpui.ini").is_file(), "no ini: {}", String::from_utf8_lossy(&o.stdout));
         let ud = appdata.join("spicetify");
         assert!(needs_marketplace_theme("marketplace", &ud));
         marketplace_theme(&ud).unwrap();
         assert!(!needs_marketplace_theme("marketplace", &ud));
+        println!("[pantry] live download ok: {v} ({url}) → {ran}");
+    }
+
+    /// Live, Linux: the real latest release downloads, unpacks and runs; `spicetify config` writes its ini to a
+    /// temp XDG_CONFIG_HOME, so the real one stays untouched.
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore]
+    fn live_download() {
+        let release: Value = serde_json::from_slice(&get(LATEST, 1 << 20).unwrap()).unwrap();
+        let (v, url) = asset_url(&release, arch()).unwrap();
+        let t = tempfile::tempdir().unwrap();
+        assert!(unpack_tar(&get(&url, 100 << 20).unwrap(), t.path()).unwrap() > 1);
+        let ran = spotify::spicetify_version(&t.path().join(CLI)).unwrap();
+        assert!(ran.contains(&v), "{ran} vs {v}");
+        let config = t.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let o = Command::new(t.path().join(CLI)).arg("config").env("XDG_CONFIG_HOME", &config).output().unwrap();
+        assert!(config.join("spicetify/config-xpui.ini").is_file(), "no ini: {}", String::from_utf8_lossy(&o.stdout));
         println!("[pantry] live download ok: {v} ({url}) → {ran}");
     }
 
@@ -223,6 +377,7 @@ mod tests {
         assert!(!needs_marketplace_theme("marketplace", t.path()));
     }
 
+    #[cfg(windows)]
     #[test]
     fn path_merge() {
         let (d, l) = (r"C:\Users\a\AppData\Local\spicetify", r"C:\Users\a\spicetify-cli");

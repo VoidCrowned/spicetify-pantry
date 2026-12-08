@@ -41,8 +41,11 @@ pub const MISSING: &str = "Spicetify isn't installed. Install it first, then res
 pub fn check(p: &Profile, det: &Detection, spicetify_now: Option<&str>) -> Check {
     let mut c = Check::default();
     match &det.spotify {
-        None => c.blockers.push("Spotify (regular installer) isn't installed.".into()),
+        None => c.blockers.push(crate::detect::NOT_INSTALLED.into()),
         Some(s) => {
+            if !s.writable {
+                c.blockers.push(format!("Spicetify can't write to Spotify's folder yet. Run this in a terminal first: {}", s.chmod_commands.join(" && ")));
+            }
             if let (Some(a), Some(b)) = (&p.versions.spotify, &s.version) {
                 if short_version(a) != short_version(b) {
                     c.warnings.push(format!("Spotify version differs: profile {}, installed {}.", short_version(a), short_version(b)));
@@ -582,7 +585,7 @@ mod tests {
     #[test]
     fn version_check() {
         let t = tempfile::tempdir().unwrap();
-        let r = Roots { appdata: t.path().into(), localappdata: t.path().into() };
+        let r = Roots::under(t.path());
         let mut p = profile();
         p.versions.spotify = Some("1.3.8.620".into());
         let c = check(&p, &crate::detect::detect(&r), None);
@@ -590,8 +593,8 @@ mod tests {
         assert!(c.install_spicetify, "missing Spicetify is offered for install, not blocked");
         assert!(!c.blockers.iter().any(|b| b.contains("Spicetify")));
         let det = Detection {
-            spotify: Some(crate::detect::Spotify { exe: "x".into(), version: Some("1.3.10.2586.gabc".into()), prefs: "p".into(), local_storage: "l".into() }),
-            store_spotify: false,
+            spotify: Some(crate::detect::Spotify { exe: "x".into(), version: Some("1.3.10.2586.gabc".into()), prefs: "p".into(), local_storage: "l".into(), writable: true, chmod_commands: vec![] }),
+            unsupported_spotify: None,
             spicetify: Some(crate::detect::Spicetify { exe: Some("s".into()), userdata: "u".into(), ini: "i".into(), backup_with: None, backup_spotify: None }),
         };
         p.versions.spicetify = Some("2.46.4".into());

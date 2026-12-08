@@ -26,12 +26,23 @@ pub fn hidden(c: &mut Command) -> &mut Command {
     c
 }
 
+#[cfg(windows)]
 pub fn is_running() -> bool {
-    if cfg!(not(windows)) {
-        return false;
-    }
     let out = hidden(Command::new("tasklist").args(["/FI", "IMAGENAME eq Spotify.exe", "/NH", "/FO", "CSV"])).output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"spotify.exe\"")).unwrap_or(false)
+}
+
+/// A live process named exactly `spotify`, from `/proc`. Zombies (exited, not yet reaped) don't count.
+#[cfg(not(windows))]
+pub fn is_running() -> bool {
+    std::fs::read_dir("/proc").map(|d| d.flatten().any(|e| std::fs::read_to_string(e.path().join("stat")).is_ok_and(|s| is_live_spotify(&s)))).unwrap_or(false)
+}
+
+/// `/proc/<pid>/stat` is `pid (comm) state …`; comm may contain spaces and brackets, so split at the last `)`.
+#[cfg_attr(windows, allow(dead_code))]
+fn is_live_spotify(stat: &str) -> bool {
+    let (Some(a), Some(b)) = (stat.find('('), stat.rfind(')')) else { return false };
+    &stat[a + 1..b] == "spotify" && !matches!(stat[b + 1..].trim_start().chars().next(), Some('Z' | 'X' | 'x'))
 }
 
 pub fn state() -> State {
@@ -50,12 +61,15 @@ pub fn launch(exe: &Path) -> std::io::Result<()> {
     if let Some(r) = crate::detect::Roots::from_env().filter(|_| !is_running()) {
         let _ = keep_devtools(&offline_bnk(&r));
     }
-    Command::new(exe).arg(format!("--remote-debugging-port={}", cdp::PORT)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
+    let mut child = Command::new(exe).arg(format!("--remote-debugging-port={}", cdp::PORT)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // On Linux an exited child stays a zombie until it's waited for; this reaps it whenever Spotify exits.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Spotify's cached product state, which holds the devtools switch (#62).
 pub fn offline_bnk(r: &crate::detect::Roots) -> std::path::PathBuf {
-    r.localappdata.join("Spotify").join("offline.bnk")
+    r.spotify_cache.join("offline.bnk")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +187,16 @@ mod tests {
         assert_eq!(super::strip_ansi("\x1b[1mspicetify v2.46.7\x1b[0m"), "spicetify v2.46.7");
     }
 
-    use super::{devtools_state, keep_devtools, DevTools};
+    use super::{devtools_state, is_live_spotify, keep_devtools, DevTools};
+
+    #[test]
+    fn proc_stat_finds_live_spotify_only() {
+        assert!(is_live_spotify("592244 (spotify) S 584360 592244"));
+        assert!(!is_live_spotify("592244 (spotify) Z 584360 592244"), "a zombie has exited");
+        assert!(!is_live_spotify("1 (spotify-launcher) S 0 1"));
+        assert!(!is_live_spotify("1 (a) b (spotify) S 0 1"), "comm is everything up to the last bracket");
+        assert!(!is_live_spotify("garbage"));
+    }
 
     /// The two places the flags sit in a real offline.bnk (Spotify 1.3.11): XML, then the binary record.
     fn bnk(xml: u8, bin: u8) -> Vec<u8> {

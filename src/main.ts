@@ -23,8 +23,8 @@ type Details = {
   spotifyKeys: KeyInfo[]; unassigned: KeyInfo[]; notes: string[];
 };
 type Status = {
-  detection: { spotify: { version: string | null } | null; storeSpotify: boolean; spicetify: { exe: string | null } | null };
-  spotifyState: "closed" | "connected" | "runningWithoutPort"; spicetifyVersion: string | null; profilesDir: string;
+  detection: { spotify: { version: string | null; writable: boolean; chmodCommands: string[] } | null; unsupportedSpotify: string | null; spicetify: { exe: string | null } | null };
+  spotifyState: "closed" | "connected" | "runningWithoutPort"; spicetifyVersion: string | null; profilesDir: string; os: string;
 };
 type Check = { warnings: string[]; blockers: string[]; installSpicetify: boolean };
 type Step = { name: string; ok: boolean; detail: string };
@@ -45,6 +45,10 @@ const size = (n: number) => (n < 1024 ? `${n} B` : n < 1 << 20 ? `${(n / 1024).t
 const KIND: Record<string, string> = { local: "Local extension", marketplace: "Marketplace extension", theme: "Theme", "custom-app": "Custom app", snippet: "Snippet", spicetify: "Spicetify" };
 
 let busy = false;
+/** `windows` or `linux`, from the status call. */
+let os = "windows";
+/** The commands that let Spicetify write to Spotify's folder (Linux), or empty. */
+let chmod = "";
 
 async function refreshStatus() {
   const el = $("status");
@@ -54,8 +58,14 @@ async function refreshStatus() {
     const state = { connected: `<span class="connected">connected</span>`, closed: `<span>closed</span>`, runningWithoutPort: `<span class="disconnected">open without Pantry</span>` };
     const parts: string[] = [state[s.spotifyState]];
     const sp = s.detection.spotify;
-    if (!sp) parts.push(s.detection.storeSpotify ? `<span class="bad">Microsoft Store Spotify isn't supported by Spicetify. Install the regular version from spotify.com.</span>` : `<span class="bad">Spotify isn't installed</span>`);
+    os = s.os;
+    const regular = os === "windows" ? "the regular version" : "the .deb";
+    const other = s.detection.unsupportedSpotify;
+    if (!sp) parts.push(other ? `<span class="bad">${esc(other)} Spotify isn't supported by Spicetify. Install ${regular} from spotify.com.</span>` : `<span class="bad">Spotify isn't installed</span>`);
     else parts.push(`Spotify ${short(sp.version)}`);
+    // Linux: /usr/share/spotify belongs to root until it's opened up once; Pantry never runs sudo itself.
+    chmod = sp && !sp.writable ? sp.chmodCommands.join(" && ") : "";
+    if (chmod) parts.push(`<span class="bad">Spicetify can't write to Spotify's folder yet</span> <button id="copy-chmod" class="quiet" title="${esc(chmod)}">Copy the fix</button>`);
     parts.push(s.spicetifyVersion ? `Spicetify ${esc(s.spicetifyVersion)}` : `<span class="bad">Spicetify isn't installed</span>`);
     el.innerHTML = parts.join(" · ");
     spotifyState = s.spotifyState;
@@ -271,7 +281,7 @@ let deleting: string | null = null;
 function askDelete(id: string, label: string) {
   if (busy) return;
   deleting = id;
-  $("delete-text").textContent = `Delete the profile ${label}? It goes to the Recycle Bin, so you can still get it back from there.`;
+  $("delete-text").textContent = `Delete the profile ${label}? It goes to the ${os === "windows" ? "Recycle Bin" : "Trash"}, so you can still get it back from there.`;
   $<HTMLDialogElement>("delete").showModal();
 }
 
@@ -433,6 +443,13 @@ window.addEventListener("DOMContentLoaded", () => {
     if (busy) $("busy-step").textContent = e.payload;
   });
   $("capture").addEventListener("click", mainAction);
+  // The status line is rebuilt on every refresh, so its button is handled here.
+  $("status").addEventListener("click", async (e) => {
+    const b = (e.target as HTMLElement).closest("#copy-chmod");
+    if (!b || !chmod) return;
+    await writeText(chmod);
+    b.textContent = "Copied: paste it into a terminal";
+  });
   $("confirm-go").addEventListener("click", restore);
   $("selftest").addEventListener("click", selfTest);
   $("open-folder").addEventListener("click", () => invoke("open_profiles_folder"));

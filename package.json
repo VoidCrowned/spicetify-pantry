@@ -1,14 +1,15 @@
 {
   "name": "pantry",
   "private": true,
-  "version": "0.6.3",
+  "version": "0.7.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "build:win": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc",
+    "build:win": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis",
+    "build:linux": "tauri build --bundles deb",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {
