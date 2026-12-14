@@ -23,7 +23,7 @@ type Details = {
   spotifyKeys: KeyInfo[]; unassigned: KeyInfo[]; notes: string[];
 };
 type Status = {
-  detection: { spotify: { version: string | null; writable: boolean; chmodCommands: string[] } | null; unsupportedSpotify: string | null; spicetify: { exe: string | null } | null };
+  detection: { spotify: { version: string | null; flatpak: boolean; writable: boolean; chmodCommands: string[] } | null; unsupportedSpotify: string | null; spicetify: { exe: string | null } | null };
   spotifyState: "closed" | "connected" | "runningWithoutPort"; spicetifyVersion: string | null; profilesDir: string; os: string;
 };
 type Check = { warnings: string[]; blockers: string[]; installSpicetify: boolean };
@@ -59,11 +59,11 @@ async function refreshStatus() {
     const parts: string[] = [state[s.spotifyState]];
     const sp = s.detection.spotify;
     os = s.os;
-    const regular = os === "windows" ? "the regular version" : "the .deb";
+    const regular = os === "windows" ? "the regular version" : "the .deb or the Flatpak";
     const other = s.detection.unsupportedSpotify;
     if (!sp) parts.push(other ? `<span class="bad">${esc(other)} Spotify isn't supported by Spicetify. Install ${regular} from spotify.com.</span>` : `<span class="bad">Spotify isn't installed</span>`);
-    else parts.push(`Spotify ${short(sp.version)}`);
-    // Linux: /usr/share/spotify belongs to root until it's opened up once; Pantry never runs sudo itself.
+    else parts.push(`Spotify ${short(sp.version)}${sp.flatpak ? " (Flatpak)" : ""}`);
+    // Linux: /usr/share/spotify (and a system-wide Flatpak) belongs to root until it's opened up once; Pantry never runs sudo itself.
     chmod = sp && !sp.writable ? sp.chmodCommands.join(" && ") : "";
     if (chmod) parts.push(`<span class="bad">Spicetify can't write to Spotify's folder yet</span> <button id="copy-chmod" class="quiet" title="${esc(chmod)}">Copy the fix</button>`);
     parts.push(s.spicetifyVersion ? `Spicetify ${esc(s.spicetifyVersion)}` : `<span class="bad">Spicetify isn't installed</span>`);

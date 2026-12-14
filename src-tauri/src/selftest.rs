@@ -53,7 +53,7 @@ pub fn run(roots: &Roots, dir: &Path, progress: Progress) -> SelfTest {
     let det = detect::detect(roots);
 
     progress("Checking Spotify and Spicetify…");
-    t.add("Spotify (regular installer) found", det.spotify.as_ref().map(|s| s.exe.display().to_string()).ok_or_else(|| format!("not found at {}", roots.spotify_exe.display())));
+    t.add("Spotify (regular installer) found", det.spotify.as_ref().map(|s| format!("{}{}", s.exe.display(), if s.flatpak { " (Flatpak)" } else { "" })).ok_or_else(|| format!("not found at {}", roots.spotify_exe.display())));
     t.add("Spotify version readable", det.spotify.as_ref().and_then(|s| s.version.clone()).ok_or_else(|| "no app.last-launched-version in prefs".into()));
     t.add("Local Storage folder found", det.spotify.as_ref().map(|s| s.local_storage.clone()).filter(|p| p.is_dir()).map(|p| p.display().to_string()).ok_or_else(|| "missing".into()));
     t.add(

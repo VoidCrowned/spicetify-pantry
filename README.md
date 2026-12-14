@@ -11,7 +11,7 @@ Spicetify Pantry backs up and restores Spicetify extensions **and their settings
 Get the latest installer from [Releases](https://github.com/VoidCrowned/spicetify-pantry/releases/latest). Pantry updates itself after that.
 
 - **Windows:** `…_x64-setup.exe`. Needs the regular Spotify installer (not the Microsoft Store version). Pantry isn't code-signed, so SmartScreen asks first (More info → Run anyway), and Smart App Control blocks it.
-- **Linux:** Ubuntu 22.04, Linux Mint 21 or newer, and similar. Needs Spotify's own `.deb` from [spotify.com](https://www.spotify.com/download/linux/) (Snap and Flatpak aren't supported yet). Spicetify has to be able to write to `/usr/share/spotify` once; Pantry shows the command and copies it for you.
+- **Linux:** Ubuntu 22.04, Linux Mint 21 or newer, and similar. Needs Spotify's own `.deb` from [spotify.com](https://www.spotify.com/download/linux/) or the Flatpak (`com.spotify.Client`, for example from Linux Mint's Software Manager); Snap isn't supported. Spicetify has to be able to write to Spotify's program folder once; Pantry shows the command and copies it for you.
   - `…_amd64.deb`: `sudo apt install ./Spicetify-Pantry_<version>_amd64.deb`, then start it from the app menu.
   - `…_amd64.AppImage`: `chmod +x Spicetify-Pantry_<version>_amd64.AppImage`, then run it. Ubuntu 24.04 and newer need `sudo apt install libfuse2t64` first.
 

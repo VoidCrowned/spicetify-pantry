@@ -346,6 +346,14 @@ pub fn restore(roots: &Roots, dir: &Path, id: &str, o: &Options, progress: Progr
         Ok((w, s)) => r.step("Spicetify files", true, format!("{w} written, {s} already identical; config-xpui.ini updated.")),
         Err(e) => return { r.step("Spicetify files", false, e); r },
     };
+    let sp = det.spotify.as_ref().unwrap();
+    match crate::install::spotify_paths(&userdata.join("config-xpui.ini"), sp) {
+        Ok(true) => {
+            r.step("Spicetify points at the Flatpak", true, format!("spotify_path = {}", sp.exe.parent().unwrap_or(&sp.exe).display()));
+        }
+        Ok(false) => {}
+        Err(e) => return { r.step("Spicetify points at the Flatpak", false, e); r },
+    };
     if crate::install::needs_marketplace_theme(&p.ini.current_theme, &userdata) {
         progress("Downloading Marketplace's theme placeholder…");
         match crate::install::marketplace_theme(&userdata) {
@@ -593,7 +601,7 @@ mod tests {
         assert!(c.install_spicetify, "missing Spicetify is offered for install, not blocked");
         assert!(!c.blockers.iter().any(|b| b.contains("Spicetify")));
         let det = Detection {
-            spotify: Some(crate::detect::Spotify { exe: "x".into(), version: Some("1.3.10.2586.gabc".into()), prefs: "p".into(), local_storage: "l".into(), writable: true, chmod_commands: vec![] }),
+            spotify: Some(crate::detect::Spotify { exe: "x".into(), version: Some("1.3.10.2586.gabc".into()), flatpak: false, prefs: "p".into(), local_storage: "l".into(), writable: true, chmod_commands: vec![] }),
             unsupported_spotify: None,
             spicetify: Some(crate::detect::Spicetify { exe: Some("s".into()), userdata: "u".into(), ini: "i".into(), backup_with: None, backup_spotify: None }),
         };
