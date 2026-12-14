@@ -26,6 +26,38 @@ pub fn hidden(c: &mut Command) -> &mut Command {
     c
 }
 
+/// Programs Pantry starts get the system's environment, not the AppImage's (#77): its runtime points library
+/// and plugin paths (`LD_LIBRARY_PATH`, `GDK_PIXBUF_*`, `GIO_*`, `GST_*`, `XDG_DATA_DIRS`, …) into its own
+/// folder, which breaks Spotify and other programs. Does nothing outside an AppImage.
+pub fn host_env(c: &mut Command) -> &mut Command {
+    let Some(appdir) = std::env::var("APPDIR").ok().filter(|d| !d.is_empty() && std::env::var_os("APPIMAGE").is_some()) else { return c };
+    for (key, value) in host_env_changes(std::env::vars(), &appdir) {
+        match value {
+            Some(v) => c.env(key, v),
+            None => c.env_remove(key),
+        };
+    }
+    c
+}
+
+/// The variables to change so nothing points into `appdir`: path lists lose the entries inside it (the
+/// variable goes when none are left), other values that mention it go. The AppImage's own markers go too.
+fn host_env_changes(vars: impl IntoIterator<Item = (String, String)>, appdir: &str) -> Vec<(String, Option<String>)> {
+    let appdir = appdir.trim_end_matches('/');
+    let inside = |p: &str| p == appdir || p.starts_with(&format!("{appdir}/"));
+    let mut out = vec![];
+    for (key, value) in vars {
+        if matches!(key.as_str(), "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD") {
+            out.push((key, None));
+        } else if value.contains(appdir) {
+            let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+            let list = value.split(':').all(|p| p.is_empty() || p.starts_with('/'));
+            out.push((key, (list && !kept.is_empty()).then(|| kept.join(":"))));
+        }
+    }
+    out
+}
+
 #[cfg(windows)]
 pub fn is_running() -> bool {
     let out = hidden(Command::new("tasklist").args(["/FI", "IMAGENAME eq Spotify.exe", "/NH", "/FO", "CSV"])).output();
@@ -61,7 +93,7 @@ pub fn launch(exe: &Path) -> std::io::Result<()> {
     if let Some(r) = crate::detect::Roots::from_env().filter(|_| !is_running()) {
         let _ = keep_devtools(&offline_bnk(&r));
     }
-    let mut child = Command::new(exe).arg(format!("--remote-debugging-port={}", cdp::PORT)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let mut child = host_env(&mut Command::new(exe)).arg(format!("--remote-debugging-port={}", cdp::PORT)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     // On Linux an exited child stays a zombie until it's waited for; this reaps it whenever Spotify exits.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -164,7 +196,7 @@ pub struct CliOutput {
 
 /// Runs `spicetify <args>` without a console window.
 pub fn spicetify(exe: &Path, args: &[&str]) -> std::io::Result<CliOutput> {
-    let o = hidden(Command::new(exe).args(args)).output()?;
+    let o = hidden(host_env(&mut Command::new(exe)).args(args)).output()?;
     let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&o.stderr));
     Ok(CliOutput { ok: o.status.success(), text: strip_ansi(&text) })
@@ -185,6 +217,38 @@ mod tests {
     #[test]
     fn strips_colour_codes() {
         assert_eq!(super::strip_ansi("\x1b[1mspicetify v2.46.7\x1b[0m"), "spicetify v2.46.7");
+    }
+
+    #[test]
+    fn appimage_paths_dont_reach_started_programs() {
+        let vars = [
+            ("APPDIR", "/tmp/.mount_PantryX"),
+            ("APPIMAGE", "/home/a/Pantry.AppImage"),
+            ("LD_LIBRARY_PATH", "/tmp/.mount_PantryX/usr/lib:/tmp/.mount_PantryX/usr/lib64"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_PantryX/usr/share:/usr/local/share:/usr/share"),
+            ("PATH", "/tmp/.mount_PantryX/usr/bin:/usr/bin:/bin"),
+            ("GDK_PIXBUF_MODULE_FILE", "/tmp/.mount_PantryX/usr/lib/loaders.cache"),
+            ("GTK_THEME", "Adwaita"),
+            ("HOME", "/home/a"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let mut got = super::host_env_changes(vars, "/tmp/.mount_PantryX/");
+        got.sort();
+        let s = |k: &str, v: Option<&str>| (k.to_string(), v.map(str::to_owned));
+        assert_eq!(
+            got,
+            vec![
+                s("APPDIR", None),
+                s("APPIMAGE", None),
+                s("GDK_PIXBUF_MODULE_FILE", None),
+                s("LD_LIBRARY_PATH", None),
+                s("PATH", Some("/usr/bin:/bin")),
+                s("XDG_DATA_DIRS", Some("/usr/local/share:/usr/share")),
+            ]
+        );
+        // A folder that only starts with the same name isn't inside it.
+        let near = super::host_env_changes([("P".to_string(), "/tmp/.mount_PantryX2/bin:/tmp/.mount_PantryX/bin".to_string())], "/tmp/.mount_PantryX");
+        assert_eq!(near, vec![s("P", Some("/tmp/.mount_PantryX2/bin"))]);
     }
 
     use super::{devtools_state, is_live_spotify, keep_devtools, DevTools};

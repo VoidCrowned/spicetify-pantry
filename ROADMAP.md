@@ -42,6 +42,8 @@
 - [x] Installer shows details and skips Next (#64)
 - [x] One verify.sh for CI and local pushes, Windows CI (#67)
 - [x] Linux support: Ubuntu, `.deb` (#75)
+- [ ] AppImage; Linux builds for Ubuntu 22.04 and newer (#77)
+- [ ] Linux: Spotify installed as a Flatpak (#78)
 
 ## Future
 - macOS support (#16)
